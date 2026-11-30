@@ -25,13 +25,13 @@ readme = "README.md"
 
 [project.optional-dependencies]
 media = [
-  "OpenEXR>=3.5.4",  # EXR images and sequences in the viewer (deda.core.viewer._media)
+  "OpenEXR>=3.5.5",  # EXR images and sequences in the viewer (deda.core.viewer._media)
 ]
 trellis = [
   "gradio_client>=2.7.2",  # talks to the TRELLIS.2 Gradio server
 ]
 imagegen = [
-  "google-genai>=3.3.0",          # Imagen 3 / Gemini image generation (recommended)
+  "google-genai>=3.6.1",          # Imagen 3 / Gemini image generation (recommended)
   # "google-generativeai>=0.8", # Alternative: older Gemini SDK (fallback)
 ]
 dev = [
@@ -48,10 +48,10 @@ fal = [
 upscale = [
   "torch>=2.15.0",
   "spandrel>=0.4.2",
-  "huggingface_hub>=2.4.0",
+  "huggingface_hub>=2.5.0",
 ]
 raw_formats = [
-  "pillow-heif>=1.8.1",
+  "pillow-heif>=1.9.0",
   "rawpy>=0.28.0",
 ]
 
