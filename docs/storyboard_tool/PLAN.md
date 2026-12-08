@@ -303,7 +303,7 @@ Each phase ships working, tested software and ends with your review.
 | Phase | Scope | Tests |
 |-------|-------|-------|
 | **0. Review** | This plan and the UI concepts. Decide the open questions in §8. | n/a |
-| **1. Core model + timeline math** | `_model`, `_timeline`, `_store`, `_script`. Cut JSON read/write, frame math, transitions render list. No UI. | Pure unit tests, 100% coverage target. |
+| **1. Core model + timeline math** (**done**, see [CUT_FORMAT.md](CUT_FORMAT.md)) | `_model`, `_timeline`, `_store`, `_script`. Cut JSON read/write, frame math, transition layers, edit operations, undo history, Fountain parser. No UI, no plugin registration yet. | Pure unit tests, 100% line coverage of these modules. |
 | **2. Storyboard UI + playback** | Plugin, window, viewer, timeline lanes, plate strip, retiming, transitions, undo. Import existing plates. No agents yet. | Offscreen Qt widget tests; model logic stays in phase 1. |
 | **3. Agents for the storyboard** | Provider interfaces, fake providers, ComfyUI client and image workflows, breakdown agent, plate generation/editing, proposals, ledger writes, time/cost gates. One LLM backend. | Fake providers; no network; golden JSON for agent tool calls. |
 | **4. References** | Asset→pack resolver, role tagging, pinning, UI panel. | Temp project trees via `tmp_path`. |
