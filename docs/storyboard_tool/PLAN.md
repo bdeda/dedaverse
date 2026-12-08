@@ -49,10 +49,11 @@ Reuse, do not parallel-build:
 | `Sequence`, `Shot`, `Collection`, `Element` (`deda.core.types`) | Sequences and shots are the real project entities (`/Sequences/SQ010/SH0040`). The tool creates and updates them. It does not keep a second shot list. |
 | [ASSET_METADATA_DESIGN.md](../ASSET_METADATA_DESIGN.md) | Metadata only in `.dedaverse/*.usda`; media in the mirrored content directory. The tool follows both rules. |
 | Role skills in `.github/skills/` | Each agent operates as a role skill (`storyboard-artist`, `editor`, `previz-artist`, `narrative-designer`), so folder names, versioning and approval rules are the ones already documented. |
-| `deda.plugins.fal` (`FalClient`, `FalModel`, user `models.json`) | First video/image provider. Video tasks are added as new model task kinds. |
+| **New: `deda.plugins.comfyui`** | **First image and video provider (local).** A client for a ComfyUI server on this machine or the LAN (§4.7). Per your direction, local ComfyUI models are preferred over hosted services. |
+| `deda.plugins.fal` (`FalClient`, `FalModel`, user `models.json`) | Optional fallback provider behind the same interface, off by default. Not built in the first phases. |
 | `deda.plugins.ollama`, `imagegen` | Optional local or alternate LLM and image backends behind the same provider interface. |
 | `deda.core.viewer` (`_media`, `_playbar`, `_annotation`, `_slate`) | Media decoding for stills, sequences and video; annotation overlays for plate notes. |
-| Cost ledger (`pipeline/09_COST_TRACKING.md`) | Every model call writes a record. Costs are shown before a paid run. |
+| Cost ledger (`pipeline/09_COST_TRACKING.md`) | Every model call writes a record. Local runs are recorded as `compute` (GPU hours); LLM calls as `agent_usage`; hosted calls, if ever used, show a money estimate first. |
 | Gap D / Gap A in `pipeline/10_TOOLING_GAPS.md` | This tool implements the "storyboard" and "editor" rows of Gap D and the cut-order screening in Gap A. |
 
 ### Content layout (per shot)
@@ -87,7 +88,7 @@ src/deda/plugins/storyboard/
 ├── _script.py               Fountain / plain-text parser → Script
 ├── _store.py                load/save cut JSON, versioning, writes shots into the project
 ├── _agents/                 AgentRunner interface, tools exposed to agents, proposal objects
-├── _providers/              LlmProvider, ImageProvider, VideoProvider (fal first, fakes for tests)
+├── _providers/              LlmProvider, ImageProvider, VideoProvider (ComfyUI first, fakes for tests)
 ├── _blockout/               shot plan → USD scene → clay playblast
 ├── _references.py           asset → ReferencePack resolver
 ├── _ledger.py               cost records
@@ -153,7 +154,7 @@ Decisions that matter:
   loop a range, A/B compare of two versions of a shot.
 - **Transitions**: cut, dissolve, dip to colour, wipe, push, match cut (aligned crop), plus per-shot camera
   move on a plate (pan/zoom/slide with ease) so boards can move before the blockout exists.
-- **Audio**: scratch audio via `QtMultimedia`; waveform lane. Audio generation later reuses the fal speech/music tasks.
+- **Audio**: scratch audio via `QtMultimedia`; waveform lane. Audio generation, when added, uses local ComfyUI audio workflows or the existing plugins.
 - **Undo/redo** over every edit, including accepted agent proposals.
 
 ### 4.3 Agent layer (R3)
@@ -217,14 +218,16 @@ and every run produces a **take** (candidate) next to the others.
 | Compose | Layer takes (mask by object-ID pass), crop, speed ramp | Stitch the best parts of several takes |
 
 - **Providers**: a `VideoProvider` interface with capability flags (max seconds, supports first/last frame, number
-  of reference images, accepts a structure guide). `fal` is first. Model IDs are *not* hard-coded in the plan: models
-  change fast, so they live in `models.json` like the existing fal plugin and are confirmed when the work starts.
+  of reference images, accepts a structure guide). **ComfyUI (local) is first** (§4.7); hosted providers such as fal are
+  optional later. Specific models are *not* hard-coded in the plan: they are whatever your ComfyUI install has, chosen
+  per recipe through workflow templates, and confirmed when the work starts.
 - **Takes panel**: grid of candidates per shot with prompt, seed, cost, and a rating. Pick one; the timeline updates.
 - **Shot length limits**: models produce short clips. The recipe splits a longer shot into segments and
   stitches, or retimes to fit, and tells you which.
 - **Consistency across shots**: seed and reference packs are stored in the recipe so a shot can be re-run later
   with only one change.
-- **Costs**: estimate shown before running, hard stop at a budget you set per shot and per project.
+- **Cost and time**: local runs have no per-call price, so the meter shows estimated and measured **GPU time** (and
+  VRAM fit) per take, with a time budget per shot and per session. A money budget applies only if a hosted provider is enabled.
 
 ### 4.6 Reference packs from Dedaverse assets (R8)
 
@@ -252,6 +255,35 @@ same approved version.
 
 ---
 
+### 4.7 ComfyUI integration (local first)
+
+ComfyUI is driven through its HTTP and WebSocket API (default `http://127.0.0.1:8188`), so models, custom nodes and
+VRAM management stay in your ComfyUI install. Dedaverse does not load models itself.
+
+- **Workflow templates, not hard-coded graphs.** Each technique in §4.5 and each plate task (generate, edit, inpaint,
+  restyle) maps to a ComfyUI workflow exported in API format (JSON). Templates live in
+  `~/.dedaverse/comfyui/workflows/` and can be overridden per project in `{project_root}/.dedaverse/comfyui/`.
+  Each template declares which node inputs Dedaverse fills (prompt, negative prompt, seed, size, frame count, fps,
+  input image, first/last frame, guide video or pass, reference images, output prefix) in a small sidecar JSON.
+  This is the same "describe it in data" pattern as the fal plugin's `models.json`.
+- **Run loop**: upload inputs (`/upload/image`), queue the prompt (`/prompt`), follow progress over the WebSocket,
+  read outputs from `/history` and `/view`, copy results into the shot's content folder with the usual versioned names.
+  A queue-only mode lets several takes run back to back while you keep editing.
+- **Capabilities are read from the template**, not guessed: max frames, whether it takes a first/last frame, how many
+  reference images, whether it accepts a depth/ID/pose guide. The recipe UI only offers what the template supports.
+- **Reference packs** (§4.6) are adapted per template: image slots for turnarounds and expression sheets, or a
+  combined sheet image when the workflow takes a single reference.
+- **Blockout passes feed guide inputs.** The clay renderer's depth, normal and object-ID sequences are written in the
+  form the template's guide node expects.
+- **Health and setup**: a connection check, a list of missing custom nodes or models for each template (reported by the
+  server's node list), and a clear error if the server is down or out of VRAM. The tool never installs models or nodes.
+- **Provenance**: the exact workflow JSON with filled values, ComfyUI version, model file names and hashes where the
+  server reports them, seed, and run time are saved beside every output.
+- **Plate generation and editing** use the same client with image workflows, so storyboard plates are local too.
+- **Testing**: a fake ComfyUI server (a small local HTTP/WebSocket stub) so tests need no GPU and no network.
+
+---
+
 ## 5. Modes and UI (summary)
 
 Full concepts are in [UI_CONCEPTS.md](UI_CONCEPTS.md). The window has one persistent bottom timeline and a
@@ -273,10 +305,10 @@ Each phase ships working, tested software and ends with your review.
 | **0. Review** | This plan and the UI concepts. Decide the open questions in §8. | n/a |
 | **1. Core model + timeline math** | `_model`, `_timeline`, `_store`, `_script`. Cut JSON read/write, frame math, transitions render list. No UI. | Pure unit tests, 100% coverage target. |
 | **2. Storyboard UI + playback** | Plugin, window, viewer, timeline lanes, plate strip, retiming, transitions, undo. Import existing plates. No agents yet. | Offscreen Qt widget tests; model logic stays in phase 1. |
-| **3. Agents for the storyboard** | Provider interfaces, fake providers, breakdown agent, plate generation/editing, proposals, ledger writes, cost gates. fal image + one LLM backend. | Fake providers; no network; golden JSON for agent tool calls. |
+| **3. Agents for the storyboard** | Provider interfaces, fake providers, ComfyUI client and image workflows, breakdown agent, plate generation/editing, proposals, ledger writes, time/cost gates. One LLM backend. | Fake providers; no network; golden JSON for agent tool calls. |
 | **4. References** | Asset→pack resolver, role tagging, pinning, UI panel. | Temp project trees via `tmp_path`. |
 | **5. Blockout** | ShotPlan schema, USD builder, clay playblast, critique loop, blockout lane and mode. | Build USD in temp dirs and read it back; fake renderer; real render marked `slow`. |
-| **6. Final video** | `VideoProvider`, recipes, takes grid, passes as guides, post steps, cost estimates. | Fake provider; recorded request payloads. |
+| **6. Final video** | `VideoProvider`, ComfyUI video workflows, recipes, takes grid, passes as guides, post steps, GPU-time estimates. | Fake provider; recorded request payloads. |
 | **7. Export/polish** | OTIO/EDL export, review package generation, screening in cut order. | Round-trip tests. |
 
 Per `AGENTS.md`: tests ship with every phase, `test_imports.py` is updated for every new module, pylint and
@@ -288,8 +320,10 @@ coverage gates stay green, and nothing is merged without CI passing.
 
 | Risk | Mitigation |
 |------|-----------|
-| Video model output varies and costs money | Estimate and cap before each run; takes are candidates, never auto-promoted. |
-| Model APIs and IDs change | Providers are interfaces; model catalog in user-editable JSON (already the pattern in the fal plugin). |
+| Video model output varies and uses GPU time | Estimate time and VRAM fit before each run; takes are candidates, never auto-promoted; the queue can be paused. |
+| Local GPU is busy while Hydra renders the clay blockout | One shared job queue serialises GPU work and shows what is running. |
+| ComfyUI workflows change when you update nodes | Templates are versioned data; a template check runs before each job and names missing nodes/models. |
+| Models and workflows change fast | Providers are interfaces; workflow templates are user-editable data, not code. |
 | Character drift between shots | Reference packs pinned per shot; same seed/recipe reuse; critique step compares to the sheet. |
 | Agent edits surprise you | Proposal/diff step; approved versions are immutable; full undo. |
 | Clay render needs a GPU/ffmpeg | Render step is separable and has a CPU/offscreen fallback; ffmpeg is detected and reported with a clear message. |
@@ -304,13 +338,14 @@ These change what I build, so I would like your answer before phase 1.
 
 1. **LLM backend for agents**: Claude API (needs the `anthropic` SDK as an optional extra and an API key), a local model through
    Ollama, or both behind the same interface? *Recommendation: interface plus Claude first.*
-2. **Video generation**: stay with fal as the first provider, or do you already use a specific service/model
-   you want first (Runway, Veo, Kling, Luma, local ComfyUI)?
+2. **ComfyUI details** (decided: local ComfyUI is the first provider, not fal). Which video and image models and
+   custom-node packs do you already run? Which GPU and VRAM? Is the server on this machine or elsewhere on your network?
+   Do you have workflows (API format) I should adopt as the first templates, or should I draft starters for you to adjust?
 3. **Cut file format**: own JSON (recommended) or OpenTimelineIO as storage (§3)?
 4. **New dependencies** (each needs your approval per AGENTS.md): `ffmpeg` binary (encode/decode, required for blockout
    and final video); optionally `av` (PyAV) for in-process frame decoding; optionally `opentimelineio` for export.
-5. **Does the clay blockout need to run offline on your machine** (Hydra Storm on your GPU), or can it run on a
-   remote render worker?
+5. **Clay blockout rendering**: with ComfyUI on your GPU, should the clay render also run on this machine
+   (Hydra Storm), sharing the GPU through one job queue, or on a separate worker?
 6. **Audio**: do you want scratch dialogue/music in phase 2 (play and cut to sound), or defer until after the blockout works?
 7. **Script format**: Fountain, Final Draft, or free text? Where do your scripts live right now?
 8. **Scope of "approval"**: approve per shot, per sequence, or both?

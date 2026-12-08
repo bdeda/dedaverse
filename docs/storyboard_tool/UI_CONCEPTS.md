@@ -9,7 +9,7 @@ One window, three zones. The **timeline never changes between modes**; only the 
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Storyboard Studio  KCIRC/SQ010/cut v012/24fps  [Storyboard|Blockout|Final]   stage▾  $ cost  │
+│ Storyboard Studio  KCIRC/SQ010/cut v012/24fps  [Storyboard|Blockout|Final]   stage▾  GPU time │
 ├───────────────┬───────────────────────────────────────────────────┬──────────────────────────┤
 │ LEFT          │ VIEWER                                            │ INSPECTOR                │
 │ (mode panel)  │ (one frame, any media; compare + overlay)         │ (shot / plan / recipe)   │
@@ -79,11 +79,11 @@ Key interactions
 ┌────────────┬───────────────────────────────────────────┬──────────────────────────┐
 │ SHOTS      │ [structure: blockout]  [take 3 (picked)]  │ RECIPE SH0040            │
 │ 0010 ok    │ |> 00:00:09:14   compare: take3|take2|... │ Technique: v2v guided    │
-│ 0020 3 tk  ├───────────────────────────────────────────┤ Provider/model, length   │
+│ 0020 3 tk  ├───────────────────────────────────────────┤ Workflow template, length│
 │ 0040 4 tk  │ TAKES  [t1][t2][t3*][t4 rendering][+ new] │ Guides: depth, ID        │
 │ 0050 block │ prompt, seed, cost, rating per take       │ Prompt (built, editable) │
 │            │                                           │ References sent 4/5      │
-│            │                                           │ Cost est / shot budget   │
+│            │                                           │ GPU time est / budget   │
 │            │                                           │ [Generate take][x2 seeds]│
 │            │                                           │ Then: upscale retime...  │
 └────────────┴───────────────────────────────────────────┴──────────────────────────┘
