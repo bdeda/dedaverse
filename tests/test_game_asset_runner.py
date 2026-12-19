@@ -122,3 +122,69 @@ class TestCommand:
 
     def test_run_blender_without_callback(self):
         assert _runner._run_blender([sys.executable, '-c', 'print(1)'], None) == (0, ['1'])
+
+
+class TestSourceValidation:
+    """optimize() checks USD sources with deda.core.validate before running Blender (warn only)."""
+
+    @staticmethod
+    def _usd_source(tmp_path) -> Path:
+        from _validate_stages import clean_mesh_stage  # pylint: disable=import-outside-toplevel
+        from pxr import UsdGeom  # pylint: disable=import-outside-toplevel
+        stage = clean_mesh_stage()
+        UsdGeom.Sphere.Define(stage, '/Asset/Geo/Ball')             # unbound: one warning
+        path = tmp_path / 'axe.usda'
+        stage.GetRootLayer().Export(str(path))
+        return path
+
+    @staticmethod
+    def _payload(source, out):
+        report = out / 'axe_report.json'
+        out.mkdir(parents=True, exist_ok=True)
+        report.write_text(json.dumps({'source': str(source)}), encoding='utf-8')
+        return {'source': str(source), 'output_dir': str(out), 'report': str(report)}
+
+    def test_optimize_validates_usd_source_and_writes_report(self, tmp_path):
+        source = self._usd_source(tmp_path)
+        out = tmp_path / 'out'
+        with patch.object(_runner, '_run_blender', side_effect=fake_blender(self._payload(source, out))):
+            result = _runner.optimize(source, out, blender=Path('blender'))
+        assert result.validation['counts'] == {'error': 0, 'warning': 1, 'info': 0}
+        assert 'source validation: 0 errors, 1 warnings' in result.warnings
+        written = json.loads((out / 'axe_report.json').read_text(encoding='utf-8'))
+        assert written['validation']['issues'][0]['check'] == 'material.unbound'
+
+    def test_optimize_clean_source_adds_no_warning(self, tmp_path):
+        source = self._usd_source(tmp_path)
+        from pxr import Usd  # pylint: disable=import-outside-toplevel
+        stage = Usd.Stage.Open(str(source))
+        stage.RemovePrim('/Asset/Geo/Ball')
+        stage.Save()
+        with patch.object(_runner, '_run_blender', side_effect=fake_blender({'source': str(source),
+                                                                             'output_dir': 'x'})):
+            result = _runner.optimize(source, tmp_path / 'out', blender=Path('blender'))
+        assert result.validation['counts']['warning'] == 0 and result.warnings == []
+
+    def test_optimize_skips_validation_for_glb(self, tmp_path):
+        source = tmp_path / 'axe.glb'
+        source.write_bytes(b'glTF')
+        with patch.object(_runner, 'validate') as check, \
+                patch.object(_runner, '_run_blender', side_effect=fake_blender({'source': str(source),
+                                                                                'output_dir': 'x'})):
+            result = _runner.optimize(source, tmp_path / 'out', blender=Path('blender'))
+        check.assert_not_called()
+        assert result.validation == {}
+
+    def test_optimize_skips_validation_when_disabled(self, tmp_path):
+        source = self._usd_source(tmp_path)
+        with patch.object(_runner, 'validate') as check, \
+                patch.object(_runner, '_run_blender', side_effect=fake_blender({'source': str(source),
+                                                                                'output_dir': 'x'})):
+            _runner.optimize(source, tmp_path / 'out', OptimizeOptions(validate_source=False), blender=Path('b'))
+        check.assert_not_called()
+
+    def test_optimize_validation_open_failure_is_warning_only(self, source, tmp_path, caplog):
+        with patch.object(_runner, '_run_blender', side_effect=fake_blender({'source': str(source),
+                                                                             'output_dir': 'x'})):
+            result = _runner.optimize(source, tmp_path / 'out', blender=Path('blender'))
+        assert result.validation == {} and 'could not validate' in caplog.text
