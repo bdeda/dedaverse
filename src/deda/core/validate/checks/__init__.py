@@ -16,4 +16,4 @@
 #
 # ###################################################################################
 """Built-in checks; importing this package registers them."""
-from . import _material, _mesh, _stage, _usd_builtin  # noqa: F401
+from . import _material, _mesh, _skin, _stage, _usd_builtin  # noqa: F401

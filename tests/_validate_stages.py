@@ -16,7 +16,7 @@
 #
 # ###################################################################################
 """Stage builders shared by the deda.core.validate tests (not collected by pytest)."""
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, UsdSkel
 
 CUBE_POINTS = [(-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1),
                (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
@@ -149,3 +149,30 @@ def textured_stage(path, texture: str = 'tex.png', write_texture: bool = True) -
         (path.parent / texture).write_bytes(PNG_1X1)
     stage.Save()
     return stage
+
+
+def skinned_stage(element_size: int = 2) -> tuple[Usd.Stage, UsdGeom.Mesh]:
+    """A cube skinned to a 3-joint skeleton under a SkelRoot, weights normalised.
+
+    With ``element_size`` n, every vertex gets joints ``(0, 1, 2, 0, ...)`` and weights that sum to 1
+    (the first weight largest, then halving).
+    """
+    stage = Usd.Stage.CreateInMemory('skin.usda')
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+    root = UsdSkel.Root.Define(stage, '/Asset')
+    stage.SetDefaultPrim(root.GetPrim())
+    skel = UsdSkel.Skeleton.Define(stage, '/Asset/Skel')
+    skel.CreateJointsAttr(['root', 'root/a', 'root/a/b'])
+    skel.CreateBindTransformsAttr([Gf.Matrix4d(1)] * 3)
+    skel.CreateRestTransformsAttr([Gf.Matrix4d(1)] * 3)
+    mesh = UsdGeom.Mesh.Define(stage, '/Asset/Cube')
+    set_cube(mesh)
+    binding = UsdSkel.BindingAPI.Apply(mesh.GetPrim())
+    binding.CreateSkeletonRel().SetTargets([skel.GetPath()])
+    raw = [2.0 ** -k for k in range(element_size)]
+    weights = [w / sum(raw) for w in raw]
+    binding.CreateJointIndicesPrimvar(False, element_size).Set([k % 3 for _ in range(8) for k in range(element_size)])
+    binding.CreateJointWeightsPrimvar(False, element_size).Set(weights * 8)
+    binding.CreateGeomBindTransformAttr(Gf.Matrix4d(1))
+    return stage, mesh
