@@ -94,7 +94,7 @@ class PrimvarData:
 
 def bbox_diagonal(points: np.ndarray) -> float:
     """Return the length of the axis-aligned bounding box diagonal of ``points`` (0.0 when empty)."""
-    if not len(points):
+    if points.size == 0:
         return 0.0
     return float(np.linalg.norm(points.max(axis=0) - points.min(axis=0)))
 
