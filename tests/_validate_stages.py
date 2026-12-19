@@ -95,3 +95,13 @@ def strip_stage() -> tuple[Usd.Stage, UsdGeom.Mesh]:
         [v for i in range(8) for v in (0.75, 0.25)])
     UsdGeom.Subset.CreateGeomSubset(mesh, 'mid', UsdGeom.Tokens.face, [1, 2])
     return stage, mesh
+
+
+def run_repair(stage: Usd.Stage, check_id: str, profile: str = 'unreal') -> int:
+    """Run one check on ``stage`` and apply its repair to the issues it found; return the count fixed."""
+    # pylint: disable=import-outside-toplevel
+    from deda.core.validate import CheckContext, get_profile, select_checks
+    [check] = select_checks([check_id])
+    ctx = CheckContext(stage, get_profile(profile))
+    issues = check.check(ctx)
+    return check.repair(ctx, issues) if issues else 0

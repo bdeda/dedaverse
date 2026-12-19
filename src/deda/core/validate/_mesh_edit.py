@@ -57,7 +57,7 @@ def delete_faces(mesh: UsdGeom.Mesh, faces: Sequence[int]) -> int:
     md = MeshData.from_mesh(mesh)
     faces = np.asarray(faces, np.int64)
     faces = np.unique(faces[(faces >= 0) & (faces < md.num_faces)])
-    if not len(faces):
+    if faces.size == 0:
         return 0
     keep_face = np.ones(md.num_faces, bool)
     keep_face[faces] = False
