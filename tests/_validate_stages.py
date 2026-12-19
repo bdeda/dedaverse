@@ -105,3 +105,26 @@ def run_repair(stage: Usd.Stage, check_id: str, profile: str = 'unreal') -> int:
     ctx = CheckContext(stage, get_profile(profile))
     issues = check.check(ctx)
     return check.repair(ctx, issues) if issues else 0
+
+
+def two_triangle_stage(seam: bool) -> tuple[Usd.Stage, UsdGeom.Mesh]:
+    """Two triangles of a unit square, split along the diagonal with the diagonal points duplicated.
+
+    Points 0..2 form triangle A, 3..5 triangle B; points 1/4 and 2/5 coincide. The vertex-interpolated
+    ``st`` either differs across the diagonal (``seam=True``, a real UV seam) or matches (redundant points).
+    """
+    stage = Usd.Stage.CreateInMemory('tris.usda')
+    mesh = UsdGeom.Mesh.Define(stage, '/Tris')
+    mesh.CreatePointsAttr([Gf.Vec3f(*p) for p in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 0, 0), (0, 1, 0),
+                                                   (1, 1, 0)]])
+    mesh.CreateFaceVertexCountsAttr([3, 3])
+    mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 3, 5, 4])
+    mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+    mesh.CreateNormalsAttr([Gf.Vec3f(0, 0, 1)] * 6)
+    mesh.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+    uvs = [(0, 0), (1, 0), (0, 1), (1, 0), (0, 1), (1, 1)]
+    if seam:
+        uvs[3:5] = [(0.5, 0), (0, 0.5)]
+    UsdGeom.PrimvarsAPI(mesh).CreatePrimvar('st', Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex).Set(
+        [Gf.Vec2f(*uv) for uv in uvs])
+    return stage, mesh

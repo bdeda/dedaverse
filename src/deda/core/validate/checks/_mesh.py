@@ -25,9 +25,9 @@ from collections.abc import Iterator
 import numpy as np
 from pxr import Gf, UsdGeom
 
-from .._geom import (MeshData, bbox_diagonal, is_time_sampled, mesh_primvars, primvar_expected_size, read_attr,
-                     traverse_meshes)
-from .._mesh_edit import TimeSampledError, delete_faces
+from .._geom import (MeshData, PrimvarData, bbox_diagonal, face_areas, face_edges, is_time_sampled, mesh_primvars,
+                     primvar_expected_size, read_attr, topology_ok, traverse_meshes, uv_primvars)
+from .._mesh_edit import TimeSampledError, delete_faces, remove_unused_points, weld_points
 from .._registry import register_check
 from .._types import Check, CheckContext, Issue, Severity
 
@@ -55,6 +55,71 @@ class BudgetCheck(Check):
                                          'reduce the mesh (e.g. the Game Asset Optimizer) or split it',
                                          triangles=tris, budget=budget))
         return issues
+
+
+@register_check
+class DegenerateFacesCheck(Check):
+    """Faces with (near) zero area: they break normals, tangents and lightmap UVs."""
+
+    id = 'mesh.degenerate_faces'
+    description = 'No zero-area faces.'
+    repair_order = 30
+
+    def check(self, ctx: CheckContext) -> list[Issue]:
+        issues = []
+        for mesh, md in _meshes(ctx, valid=True):
+            faces = np.flatnonzero(self._degenerate(md, ctx))
+            if len(faces):
+                issues.append(self.issue(Severity.WARNING, mesh.GetPath(), f'{len(faces)} zero-area faces',
+                                         'delete them (auto-repair) or fix them in the DCC',
+                                         faces=len(faces), first=faces[:_FIRST].tolist()))
+        return issues
+
+    def repair(self, ctx: CheckContext, issues: list[Issue]) -> int:
+        fixed = 0
+        for mesh, md in _meshes_for(ctx, issues):
+            if topology_ok(md):
+                fixed += _logged(delete_faces, mesh, np.flatnonzero(self._degenerate(md, ctx)))
+        return fixed
+
+    @staticmethod
+    def _degenerate(md: MeshData, ctx: CheckContext) -> np.ndarray:
+        """Boolean per face: area at or below the profile's tolerance."""
+        return face_areas(md) <= ctx.profile.area_tolerance * bbox_diagonal(md.points) ** 2
+
+
+@register_check
+class DuplicateVerticesCheck(Check):
+    """Points at the same position whose per-point data (UVs, normals, skin...) also match.
+
+    Coincident points that differ in any vertex-interpolated primvar are legitimate (UV seams) and
+    are not reported.
+    """
+
+    id = 'mesh.duplicate_vertices'
+    description = 'No redundant coincident vertices.'
+    repair_order = 40
+
+    def check(self, ctx: CheckContext) -> list[Issue]:
+        issues = []
+        for mesh, md in _meshes(ctx, valid=True):
+            representative = _representatives(mesh, md, ctx)
+            if representative is None:
+                continue
+            merged = int((representative != np.arange(md.num_points)).sum())
+            if merged:
+                issues.append(self.issue(Severity.WARNING, mesh.GetPath(),
+                                         f'{merged} vertices duplicate another vertex (position and data)',
+                                         'weld them (auto-repair) or merge by distance in the DCC', points=merged))
+        return issues
+
+    def repair(self, ctx: CheckContext, issues: list[Issue]) -> int:
+        fixed = 0
+        for mesh, md in _meshes_for(ctx, issues):
+            representative = _representatives(mesh, md, ctx) if topology_ok(md) else None
+            if representative is not None:
+                fixed += _logged(weld_points, mesh, representative)
+        return fixed
 
 
 @register_check
@@ -135,6 +200,102 @@ class NonFiniteCheck(Check):
 
 
 @register_check
+class NonManifoldCheck(Check):
+    """Edges shared by more than two faces."""
+
+    id = 'mesh.nonmanifold_edges'
+    description = 'No edges shared by more than two faces.'
+
+    def check(self, ctx: CheckContext) -> list[Issue]:
+        issues = []
+        for mesh, md in _meshes(ctx, valid=True):
+            edges, counts = np.unique(face_edges(md), axis=0, return_counts=True)
+            bad = edges[counts > 2]
+            if len(bad):
+                issues.append(self.issue(Severity.WARNING, mesh.GetPath(),
+                                         f'{len(bad)} edges shared by more than two faces',
+                                         'separate or delete the extra faces in the DCC',
+                                         edges=len(bad), first=bad[:_FIRST].tolist()))
+        return issues
+
+
+@register_check
+class NormalsCheck(Check):
+    """Normals must exist on polygonal meshes (when the profile requires them) and be unit length."""
+
+    id = 'mesh.normals'
+    description = 'Normals present (polygonal meshes) and unit length.'
+    repair_order = 60
+
+    def check(self, ctx: CheckContext) -> list[Issue]:
+        issues = []
+        for mesh, _ in _meshes(ctx, valid=True):
+            normals = _normals(mesh)
+            if normals is None:
+                if _needs_normals(mesh, ctx):
+                    issues.append(_unfixable(self.issue(
+                        Severity.WARNING, mesh.GetPath(), 'polygonal mesh has no normals',
+                        'export normals from the DCC, or repair with include_appearance=["mesh.normals_compute"] '
+                        '(smooth normals; changes shading)')))
+                continue
+            lengths = np.linalg.norm(_vectors(normals), axis=1)
+            zero = int((lengths < 1e-12).sum())
+            not_unit = int(((lengths >= 1e-12) & (np.abs(lengths - 1) > 1e-3)).sum())
+            if zero or not_unit:
+                issue = self.issue(Severity.WARNING, mesh.GetPath(),
+                                   f'{zero} zero-length and {not_unit} non-unit normals',
+                                   'normalise (auto-repair); zero-length normals must be re-exported',
+                                   zero_length=zero, not_unit=not_unit)
+                issues.append(issue if not_unit else _unfixable(issue))
+        return issues
+
+    def repair(self, ctx: CheckContext, issues: list[Issue]) -> int:
+        fixed = 0
+        for mesh, _ in _meshes_for(ctx, issues):
+            normals = _normals(mesh)
+            if normals is None:
+                continue
+            if is_time_sampled(normals.values_attr):
+                log.warning('%s: time-sampled %s; not normalising', mesh.GetPath(), normals.values_attr.GetName())
+                continue
+            stored = np.asarray(read_attr(normals.values_attr))
+            vectors = _vectors(normals)
+            lengths = np.linalg.norm(vectors, axis=1, keepdims=True)
+            vectors = np.where(lengths >= 1e-12, vectors / np.maximum(lengths, 1e-12), vectors)
+            normals.values_attr.Set(normals.values_attr.GetTypeName().type.pythonClass.FromNumpy(
+                np.ascontiguousarray(vectors.astype(stored.dtype))))
+            fixed += 1
+        return fixed
+
+
+@register_check
+class NormalsComputeCheck(Check):
+    """Offers computed smooth normals for polygonal meshes without normals (changes shading; opt-in)."""
+
+    id = 'mesh.normals_compute'
+    description = 'Smooth normals can be computed for meshes without normals.'
+    repair_order = 61
+    repair_changes_appearance = True
+
+    def check(self, ctx: CheckContext) -> list[Issue]:
+        return [self.issue(Severity.INFO, mesh.GetPath(), 'smooth vertex normals can be computed',
+                           'repair with include_appearance=["mesh.normals_compute"]; hard edges are lost')
+                for mesh, _ in _meshes(ctx, valid=True)
+                if _normals(mesh) is None and _needs_normals(mesh, ctx)]
+
+    def repair(self, ctx: CheckContext, issues: list[Issue]) -> int:
+        fixed = 0
+        for mesh, md in _meshes_for(ctx, issues):
+            if is_time_sampled(mesh.GetPointsAttr()):
+                log.warning('%s: time-sampled points; normals not computed', mesh.GetPath())
+                continue
+            mesh.GetNormalsAttr().Set(_vertex_normals(md).astype(np.float32).tolist())
+            mesh.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+            fixed += 1
+        return fixed
+
+
+@register_check
 class PrimvarSizeCheck(Check):
     """Every primvar must hold one element per face, point or corner, as its interpolation says."""
 
@@ -203,6 +364,60 @@ class TopologyCheck(Check):
         return None
 
 
+@register_check
+class UnusedVerticesCheck(Check):
+    """Points that no face uses."""
+
+    id = 'mesh.unused_vertices'
+    description = 'Every point is used by a face.'
+    repair_order = 50
+
+    def check(self, ctx: CheckContext) -> list[Issue]:
+        issues = []
+        for mesh, md in _meshes(ctx, valid=True):
+            unused = np.setdiff1d(np.arange(md.num_points), md.indices)
+            if len(unused):
+                issues.append(self.issue(Severity.WARNING, mesh.GetPath(), f'{len(unused)} unused vertices',
+                                         'remove them (auto-repair) or delete loose vertices in the DCC',
+                                         points=len(unused), first=unused[:_FIRST].tolist()))
+        return issues
+
+    def repair(self, ctx: CheckContext, issues: list[Issue]) -> int:
+        return sum(_logged(remove_unused_points, mesh) for mesh, md in _meshes_for(ctx, issues) if topology_ok(md))
+
+
+@register_check
+class UVCheck(Check):
+    """UV sets: present when the profile requires them, within the profile's count, no zero-area faces."""
+
+    id = 'mesh.uvs'
+    description = 'UVs present, within the UV set limit, with no zero-area UV faces.'
+
+    def check(self, ctx: CheckContext) -> list[Issue]:
+        issues = []
+        for mesh, md in _meshes(ctx, valid=True):
+            uvs = uv_primvars(mesh)
+            path = mesh.GetPath()
+            if not uvs:
+                issues.append(self.issue(Severity.ERROR if ctx.profile.require_uvs else Severity.WARNING, path,
+                                         'no UV set', 'unwrap the mesh (texturing and lightmaps need UVs)'))
+                continue
+            limit = ctx.profile.max_uv_sets
+            if limit is not None and len(uvs) > limit:
+                issues.append(self.issue(Severity.WARNING, path, f'{len(uvs)} UV sets; the target allows {limit}',
+                                         'remove the unused UV sets', uv_sets=len(uvs), max=limit))
+            first = next((pv for pv in uvs if pv.name == 'st'), uvs[0])
+            corners = _corner_values(first, md)
+            if corners is None:
+                continue
+            faces = np.flatnonzero(_uv_areas(corners, md) <= ctx.profile.uv_area_tolerance)
+            if len(faces):
+                issues.append(self.issue(Severity.WARNING, path, f'{len(faces)} faces with zero UV area in '
+                                         f'{first.name}', 'unwrap those faces (they break tangents and baking)',
+                                         uv_set=first.name, faces=len(faces), first=faces[:_FIRST].tolist()))
+        return issues
+
+
 def _bad_faces(md: MeshData) -> np.ndarray:
     """Boolean per face: fewer than 3 corners or a corner index out of range (needs matching counts)."""
     bad_corner = (md.indices < 0) | (md.indices >= md.num_points)
@@ -210,15 +425,47 @@ def _bad_faces(md: MeshData) -> np.ndarray:
     return (np.bincount(face_of, weights=bad_corner, minlength=md.num_faces) > 0) | (md.counts < 3)
 
 
+def _corner_values(pv: PrimvarData, md: MeshData) -> np.ndarray | None:
+    """The primvar's value at every face corner, or None for other interpolations or wrong sizes."""
+    values = _flat_values(pv)
+    if pv.interpolation == UsdGeom.Tokens.faceVarying and len(values) == len(md.indices):
+        return values
+    if pv.interpolation in (UsdGeom.Tokens.vertex, UsdGeom.Tokens.varying) and len(values) == md.num_points:
+        return values[md.indices]
+    return None
+
+
 def _extent(md: MeshData) -> np.ndarray:
     """Axis-aligned bounds of the points as ``[[min], [max]]``."""
     return np.stack([md.points.min(axis=0), md.points.max(axis=0)])
 
 
-def _meshes(ctx: CheckContext) -> Iterator[tuple[UsdGeom.Mesh, MeshData]]:
-    """Every mesh of the stage with its arrays."""
+def _flat_values(pv: PrimvarData) -> np.ndarray:
+    """The primvar's values with indices applied (one row per element)."""
+    values = np.asarray(read_attr(pv.values_attr))
+    if pv.indices_attr is not None:
+        indices = np.asarray(read_attr(pv.indices_attr), np.int64)
+        if len(indices) and (indices.min() < 0 or indices.max() >= len(values)):
+            return np.zeros((0,) + values.shape[1:])
+        values = values[indices]
+    return values
+
+
+def _logged(edit, mesh: UsdGeom.Mesh, *args) -> int:
+    """Run a mesh edit; a time-sampled mesh is logged and skipped (0)."""
+    try:
+        return edit(mesh, *args)
+    except TimeSampledError as err:
+        log.warning('%s', err)
+        return 0
+
+
+def _meshes(ctx: CheckContext, valid: bool = False) -> Iterator[tuple[UsdGeom.Mesh, MeshData]]:
+    """Every mesh of the stage with its arrays; with ``valid``, only meshes whose topology is sound."""
     for mesh in traverse_meshes(ctx.stage):
-        yield mesh, MeshData.from_mesh(mesh)
+        md = MeshData.from_mesh(mesh)
+        if not valid or topology_ok(md):
+            yield mesh, md
 
 
 def _meshes_for(ctx: CheckContext, issues: list[Issue]) -> Iterator[tuple[UsdGeom.Mesh, MeshData]]:
@@ -227,6 +474,16 @@ def _meshes_for(ctx: CheckContext, issues: list[Issue]) -> Iterator[tuple[UsdGeo
         mesh = UsdGeom.Mesh(ctx.stage.GetPrimAtPath(path))
         if mesh:
             yield mesh, MeshData.from_mesh(mesh)
+
+
+def _needs_normals(mesh: UsdGeom.Mesh, ctx: CheckContext) -> bool:
+    """True when the profile requires normals and the mesh is polygonal (subdivision meshes compute their own)."""
+    return ctx.profile.require_normals and mesh.GetSubdivisionSchemeAttr().Get() == UsdGeom.Tokens.none
+
+
+def _normals(mesh: UsdGeom.Mesh) -> PrimvarData | None:
+    """The mesh's normals (``primvars:normals`` or ``normals``), or None."""
+    return next((pv for pv in mesh_primvars(mesh) if pv.name == 'normals'), None)
 
 
 def _primvar_problem(pv, md: MeshData) -> str:
@@ -253,3 +510,54 @@ def _primvar_problem(pv, md: MeshData) -> str:
 def _unfixable(issue: Issue) -> Issue:
     """Mark an issue as not auto-repairable (its check repairs other cases)."""
     return dataclasses.replace(issue, repairable=False)
+
+
+def _representatives(mesh: UsdGeom.Mesh, md: MeshData, ctx: CheckContext) -> np.ndarray | None:
+    """For every point, the lowest-index point it duplicates (position and vertex data), or None if undefined."""
+    diagonal = bbox_diagonal(md.points)
+    if diagonal == 0.0:
+        return None  # every point coincides: mesh.degenerate_faces reports it
+    columns = [np.round(md.points / (ctx.profile.weld_tolerance * diagonal))]
+    for pv in mesh_primvars(mesh):
+        if pv.interpolation not in (UsdGeom.Tokens.vertex, UsdGeom.Tokens.varying):
+            continue
+        values = _flat_values(pv)
+        if len(values) != md.num_points * pv.element_size:
+            return None  # mesh.primvar_size reports it
+        columns.append(np.round(values.astype(np.float64).reshape(md.num_points, -1), 6))
+    _, inverse = np.unique(np.concatenate(columns, axis=1), axis=0, return_inverse=True)
+    inverse = inverse.ravel()
+    lowest = np.full(inverse.max() + 1, md.num_points)
+    np.minimum.at(lowest, inverse, np.arange(md.num_points))
+    return lowest[inverse]
+
+
+def _uv_areas(corners: np.ndarray, md: MeshData) -> np.ndarray:
+    """Area of every face in UV space (shoelace formula over the face's corners)."""
+    nxt = np.arange(1, len(md.indices) + 1)
+    ends = md.face_starts + md.counts - 1
+    nxt[ends] = md.face_starts
+    uv = corners.astype(np.float64).reshape(len(corners), -1)[:, :2]
+    cross = uv[:, 0] * uv[nxt, 1] - uv[nxt, 0] * uv[:, 1]
+    face_of = np.repeat(np.arange(md.num_faces), md.counts)
+    return 0.5 * np.abs(np.bincount(face_of, weights=cross, minlength=md.num_faces))
+
+
+def _vectors(normals: PrimvarData) -> np.ndarray:
+    """The normals' stored vectors (not expanded through indices) as ``(N, 3)`` floats."""
+    return np.asarray(read_attr(normals.values_attr)).astype(np.float64).reshape(-1, 3)
+
+
+def _vertex_normals(md: MeshData) -> np.ndarray:
+    """Area-weighted smooth normals per point."""
+    nxt = np.arange(1, len(md.indices) + 1)
+    nxt[md.face_starts + md.counts - 1] = md.face_starts
+    corners = md.points[md.indices]
+    face_of = np.repeat(np.arange(md.num_faces), md.counts)
+    crosses = np.cross(corners, corners[nxt])
+    face_vectors = np.stack([np.bincount(face_of, weights=crosses[:, k], minlength=md.num_faces)
+                             for k in range(3)], axis=1)
+    point_vectors = np.zeros_like(md.points)
+    np.add.at(point_vectors, md.indices, face_vectors[face_of])
+    lengths = np.linalg.norm(point_vectors, axis=1, keepdims=True)
+    return np.where(lengths > 0, point_vectors / np.maximum(lengths, 1e-30), point_vectors)

@@ -23,7 +23,7 @@ import numpy as np
 from pxr import Gf, Sdf, Usd, UsdGeom
 
 from deda.core.validate import PROFILES, Severity, validate
-from _validate_stages import clean_mesh_stage, instanced_stage, run_repair
+from _validate_stages import clean_mesh_stage, instanced_stage, run_repair, two_triangle_stage
 
 CUBE = '/Asset/Geo/Cube'
 
@@ -205,3 +205,198 @@ class TestExtentNgonsBudget:
         tight = dataclasses.replace(PROFILES['unreal'], max_triangles_per_mesh=10)
         [issue] = _issues(stage, 'mesh.budget', profile=tight)
         assert issue.data == {'triangles': 12, 'budget': 10}
+
+
+class TestSurface:
+    def test_degenerate_faces_reported_and_deleted(self):
+        stage = clean_mesh_stage()
+        _add_triangle(_cube(stage), [0, 1, 1])
+        [issue] = _issues(stage, 'mesh.degenerate_faces')
+        assert issue.severity == Severity.WARNING and issue.data == {'faces': 1, 'first': [6]}
+        assert run_repair(stage, 'mesh.degenerate_faces') == 1
+        assert _issues(stage, 'mesh.*') == []
+
+    def test_degenerate_repair_skips_time_sampled(self, caplog):
+        stage = clean_mesh_stage()
+        mesh = _cube(stage)
+        _add_triangle(mesh, [0, 1, 1])
+        mesh.GetFaceVertexCountsAttr().Set(mesh.GetFaceVertexCountsAttr().Get(), 2.0)
+        with caplog.at_level(logging.WARNING):
+            assert run_repair(stage, 'mesh.degenerate_faces') == 0
+        assert 'time-sampled' in caplog.text
+
+    def test_all_coincident_points_are_degenerate_not_duplicate(self):
+        stage = clean_mesh_stage()
+        _cube(stage).GetPointsAttr().Set([Gf.Vec3f(0, 0, 0)] * 8)
+        checks = {i.check for i in _issues(stage, 'mesh.*')}
+        assert 'mesh.degenerate_faces' in checks and 'mesh.duplicate_vertices' not in checks
+
+    def test_duplicate_vertices_welded_when_primvars_match(self):
+        stage, mesh = two_triangle_stage(seam=False)
+        [issue] = _issues(stage, 'mesh.duplicate_vertices')
+        assert issue.data['points'] == 2
+        assert run_repair(stage, 'mesh.duplicate_vertices') == 2
+        assert len(mesh.GetPointsAttr().Get()) == 4
+        assert list(mesh.GetFaceVertexIndicesAttr().Get()) == [0, 1, 2, 1, 3, 2]
+        assert len(UsdGeom.PrimvarsAPI(mesh).GetPrimvar('st').Get()) == 4
+        assert _issues(stage, 'mesh.duplicate_vertices') == []
+
+    def test_uv_seam_coincident_vertices_not_reported(self):
+        stage, _ = two_triangle_stage(seam=True)
+        assert _issues(stage, 'mesh.duplicate_vertices') == []
+
+    def test_duplicate_repair_skips_time_sampled(self, caplog):
+        stage, mesh = two_triangle_stage(seam=False)
+        mesh.GetPointsAttr().Set(mesh.GetPointsAttr().Get(), 1.0)
+        with caplog.at_level(logging.WARNING):
+            assert run_repair(stage, 'mesh.duplicate_vertices') == 0
+        assert 'time-sampled' in caplog.text
+
+    def test_duplicate_compares_indexed_vertex_primvars(self):
+        stage, mesh = two_triangle_stage(seam=False)
+        col = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar('col', Sdf.ValueTypeNames.Color3fArray, 'vertex')
+        col.Set([Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 1, 0)])
+        col.SetIndices([0, 0, 0, 1, 1, 1])                    # the coincident pairs differ in colour
+        assert _issues(stage, 'mesh.duplicate_vertices') == []
+
+    def test_duplicate_skips_mesh_with_malformed_vertex_primvar(self):
+        stage, mesh = two_triangle_stage(seam=False)
+        api = UsdGeom.PrimvarsAPI(mesh)
+        bad = api.CreatePrimvar('badidx', Sdf.ValueTypeNames.FloatArray, 'vertex')
+        bad.Set([1.0])
+        bad.SetIndices([0, 0, 0, 0, 0, 5])
+        assert _issues(stage, 'mesh.duplicate_vertices') == []
+        mesh.GetPrim().RemoveProperty('primvars:badidx:indices')
+        mesh.GetPrim().RemoveProperty('primvars:badidx')
+        api.CreatePrimvar('short', Sdf.ValueTypeNames.FloatArray, 'vertex').Set([1.0] * 5)
+        assert _issues(stage, 'mesh.duplicate_vertices') == []
+
+    def test_unused_vertices_removed(self):
+        stage = clean_mesh_stage()
+        mesh = _cube(stage)
+        mesh.GetPointsAttr().Set(list(mesh.GetPointsAttr().Get()) + [Gf.Vec3f(5, 5, 5)])
+        [issue] = _issues(stage, 'mesh.unused_vertices')
+        assert issue.data == {'points': 1, 'first': [8]}
+        assert run_repair(stage, 'mesh.unused_vertices') == 1
+        assert len(mesh.GetPointsAttr().Get()) == 8
+
+    def test_unused_repair_skips_time_sampled(self, caplog):
+        stage = clean_mesh_stage()
+        mesh = _cube(stage)
+        points = list(mesh.GetPointsAttr().Get()) + [Gf.Vec3f(5, 5, 5)]
+        mesh.GetPointsAttr().ClearDefault()
+        mesh.GetPointsAttr().Set(points, 1.0)
+        with caplog.at_level(logging.WARNING):
+            assert run_repair(stage, 'mesh.unused_vertices') == 0
+        assert 'time-sampled' in caplog.text and len(mesh.GetPointsAttr().Get(1.0)) == 9
+
+    def test_nonmanifold_edge_three_faces(self):
+        stage = clean_mesh_stage()
+        _add_triangle(_cube(stage), [0, 1, 6])               # edge 0-1 already shared by two quads
+        [issue] = _issues(stage, 'mesh.nonmanifold_edges')
+        assert issue.data['edges'] == 1 and issue.data['first'] == [[0, 1]] and not issue.repairable
+
+
+class TestNormals:
+    def test_missing_normals_warned_for_polygonal_mesh(self):
+        stage = clean_mesh_stage()
+        _cube(stage).GetNormalsAttr().Clear()
+        [issue] = _issues(stage, 'mesh.normals')
+        assert issue.severity == Severity.WARNING and not issue.repairable and 'mesh.normals_compute' in issue.fix
+        [hint] = _issues(stage, 'mesh.normals_compute')
+        assert hint.severity == Severity.INFO and hint.repairable
+
+    def test_normals_repair_does_nothing_for_missing_normals(self):
+        stage = clean_mesh_stage()
+        _cube(stage).GetNormalsAttr().Clear()
+        assert run_repair(stage, 'mesh.normals') == 0
+
+    def test_missing_normals_ignored_for_subdiv_meshes_and_render_profile(self):
+        stage = clean_mesh_stage()
+        mesh = _cube(stage)
+        mesh.GetNormalsAttr().Clear()
+        assert _issues(stage, 'mesh.normals', profile='render') == []
+        mesh.GetSubdivisionSchemeAttr().Set(UsdGeom.Tokens.catmullClark)
+        assert _issues(stage, 'mesh.normals') == [] and _issues(stage, 'mesh.normals_compute') == []
+
+    def test_zero_length_and_unnormalised_normals(self):
+        stage = clean_mesh_stage()
+        mesh = _cube(stage)
+        normals = list(mesh.GetNormalsAttr().Get())
+        normals[0] = Gf.Vec3f(0, 0, 0)
+        normals[1] = Gf.Vec3f(0, 0, -3)
+        mesh.GetNormalsAttr().Set(normals)
+        [issue] = _issues(stage, 'mesh.normals')
+        assert issue.data == {'zero_length': 1, 'not_unit': 1} and issue.repairable
+        assert run_repair(stage, 'mesh.normals') == 1
+        fixed = np.asarray(mesh.GetNormalsAttr().Get())
+        assert np.allclose(fixed[1], [0, 0, -1]) and np.allclose(fixed[0], 0)
+        [left] = _issues(stage, 'mesh.normals')
+        assert left.data == {'zero_length': 1, 'not_unit': 0} and not left.repairable
+
+    def test_normals_repair_skips_time_sampled(self, caplog):
+        stage = clean_mesh_stage()
+        mesh = _cube(stage)
+        mesh.GetNormalsAttr().Set([Gf.Vec3f(0, 0, 2)] * 24, 1.0)
+        mesh.GetNormalsAttr().ClearDefault()
+        with caplog.at_level(logging.WARNING):
+            assert run_repair(stage, 'mesh.normals') == 0
+        assert 'time-sampled' in caplog.text
+
+    def test_normals_compute_authors_vertex_normals(self):
+        stage = clean_mesh_stage()
+        mesh = _cube(stage)
+        mesh.GetNormalsAttr().Clear()
+        assert run_repair(stage, 'mesh.normals_compute') == 1
+        normals = np.asarray(mesh.GetNormalsAttr().Get())
+        assert mesh.GetNormalsInterpolation() == UsdGeom.Tokens.vertex and normals.shape == (8, 3)
+        assert np.allclose(normals[6], np.array([1, 1, 1]) / np.sqrt(3), atol=1e-6)
+        assert _issues(stage, 'mesh.normals') == []
+
+    def test_normals_compute_flagged_appearance_changing(self):
+        from deda.core.validate import select_checks
+        assert select_checks(['mesh.normals_compute'])[0].repair_changes_appearance
+        assert not select_checks(['mesh.normals'])[0].repair_changes_appearance
+
+    def test_normals_compute_skips_time_sampled(self, caplog):
+        stage = clean_mesh_stage()
+        mesh = _cube(stage)
+        mesh.GetNormalsAttr().Clear()
+        mesh.GetPointsAttr().Set(mesh.GetPointsAttr().Get(), 1.0)
+        with caplog.at_level(logging.WARNING):
+            assert run_repair(stage, 'mesh.normals_compute') == 0
+        assert 'time-sampled' in caplog.text
+
+
+class TestUVs:
+    def test_missing_uvs_error_for_unreal_warning_for_render(self):
+        stage = clean_mesh_stage()
+        _cube(stage).GetPrim().RemoveProperty('primvars:st')
+        assert _issues(stage, 'mesh.uvs')[0].severity == Severity.ERROR
+        assert _issues(stage, 'mesh.uvs', profile='render')[0].severity == Severity.WARNING
+
+    def test_too_many_uv_sets_godot(self):
+        stage = clean_mesh_stage()
+        api = UsdGeom.PrimvarsAPI(_cube(stage))
+        for name in ('uv1', 'uv2'):
+            api.CreatePrimvar(name, Sdf.ValueTypeNames.TexCoord2fArray, 'vertex').Set([(0, 0)] * 8)
+        assert not [i for i in _issues(stage, 'mesh.uvs', profile='unreal') if 'UV sets' in i.message]
+        sets = [i for i in _issues(stage, 'mesh.uvs', profile='godot') if 'UV sets' in i.message]
+        assert len(sets) == 1 and sets[0].data == {'uv_sets': 3, 'max': 2}
+
+    def test_zero_uv_area_faces_counted(self):
+        stage = clean_mesh_stage()
+        st = UsdGeom.PrimvarsAPI(_cube(stage)).GetPrimvar('st')
+        values = list(st.Get())
+        values[0:4] = [Gf.Vec2f(0, 0)] * 4
+        st.Set(values)
+        [issue] = _issues(stage, 'mesh.uvs')
+        assert issue.severity == Severity.WARNING and issue.data == {'uv_set': 'st', 'faces': 1, 'first': [0]}
+
+    def test_zero_uv_area_uses_vertex_uvs_and_skips_bad_sizes(self):
+        stage, mesh = two_triangle_stage(seam=False)
+        assert _issues(stage, 'mesh.uvs') == []
+        UsdGeom.PrimvarsAPI(mesh).GetPrimvar('st').Set([Gf.Vec2f(0, 0)] * 6)
+        assert _issues(stage, 'mesh.uvs')[0].data['faces'] == 2
+        UsdGeom.PrimvarsAPI(mesh).GetPrimvar('st').Set([Gf.Vec2f(0, 0)] * 5)   # primvar_size owns this
+        assert _issues(stage, 'mesh.uvs') == []
