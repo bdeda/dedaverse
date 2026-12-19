@@ -24,9 +24,9 @@ current project's ``validation_profile`` unless given. See ``docs/VALIDATION.md`
 from . import checks  # noqa: F401  # registers the built-in checks
 from ._profiles import DEFAULT_PROFILE, PROFILES, Profile, get_profile, resolve_profile
 from ._registry import all_checks, register_check, select_checks
-from ._runner import validate
+from ._runner import repair, validate
 from ._types import Check, CheckContext, Issue, RepairResult, Report, Severity
 
 __all__ = ['Check', 'CheckContext', 'DEFAULT_PROFILE', 'Issue', 'PROFILES', 'Profile', 'RepairResult', 'Report',
-           'Severity', 'all_checks', 'get_profile', 'register_check', 'resolve_profile', 'select_checks',
-           'validate']
+           'Severity', 'all_checks', 'get_profile', 'register_check', 'repair', 'resolve_profile',
+           'select_checks', 'validate']

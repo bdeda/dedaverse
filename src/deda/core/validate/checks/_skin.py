@@ -224,9 +224,9 @@ class _Skin:
 
 def _skins(ctx: CheckContext, valid: bool = False, paths: set[str] | None = None) -> Iterator[_Skin]:
     """Every skinned mesh; with ``valid``, only those whose indices and weights are consistent."""
-    for mesh in traverse_meshes(ctx.stage):
-        if paths is not None and str(mesh.GetPath()) not in paths:
-            continue
+    meshes = traverse_meshes(ctx.stage) if paths is None else \
+        [m for m in (UsdGeom.Mesh(ctx.stage.GetPrimAtPath(p)) for p in sorted(paths)) if m]
+    for mesh in meshes:
         skin = _skin(mesh)
         if skin is None:
             continue

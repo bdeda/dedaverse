@@ -114,7 +114,7 @@ class CheckContext:
 
 
 @dataclass
-class Issue:  # pylint: disable=too-many-instance-attributes
+class Issue:
     """One problem found by a check.
 
     Attributes:

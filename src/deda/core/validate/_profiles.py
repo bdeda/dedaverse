@@ -33,7 +33,7 @@ DEFAULT_PROFILE = 'unreal'
 
 
 @dataclass(frozen=True)
-class Profile:  # pylint: disable=too-many-instance-attributes
+class Profile:
     """Limits checked for one downstream target.
 
     Tolerances are relative to the mesh's bounding-box diagonal ``d``: areas compare against
