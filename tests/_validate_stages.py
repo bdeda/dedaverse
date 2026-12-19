@@ -128,3 +128,24 @@ def two_triangle_stage(seam: bool) -> tuple[Usd.Stage, UsdGeom.Mesh]:
     UsdGeom.PrimvarsAPI(mesh).CreatePrimvar('st', Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex).Set(
         [Gf.Vec2f(*uv) for uv in uvs])
     return stage, mesh
+
+
+PNG_1X1 = bytes.fromhex('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489'
+                        '0000000d49444154789c6360000002000154a24f5f0000000049454e44ae426082')
+
+
+def textured_stage(path, texture: str = 'tex.png', write_texture: bool = True) -> Usd.Stage:
+    """The clean cube saved at ``path`` with a UsdUVTexture reading ``texture`` (relative to the file)."""
+    stage = Usd.Stage.CreateNew(str(path))
+    source = clean_mesh_stage()  # keep the stage alive while its layer is copied
+    stage.GetRootLayer().TransferContent(source.GetRootLayer())
+    tex = UsdShade.Shader.Define(stage, '/Asset/Mtl/M/Tex')
+    tex.CreateIdAttr('UsdUVTexture')
+    tex.CreateInput('file', Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath(texture))
+    surface = UsdShade.Shader(stage.GetPrimAtPath('/Asset/Mtl/M/Surface'))
+    surface.CreateInput('diffuseColor', Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        tex.CreateOutput('rgb', Sdf.ValueTypeNames.Float3))
+    if write_texture:
+        (path.parent / texture).write_bytes(PNG_1X1)
+    stage.Save()
+    return stage

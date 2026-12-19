@@ -1,0 +1,81 @@
+# ###################################################################################
+#
+# Copyright 2025 Ben Deda
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# ###################################################################################
+"""Material checks: every rendered gprim has a material; every texture file resolves."""
+from __future__ import annotations
+
+from pxr import UsdGeom, UsdShade
+
+from .._geom import traverse_prims
+from .._registry import register_check
+from .._types import Check, CheckContext, Issue, Severity
+
+
+@register_check
+class TexturesCheck(Check):
+    """``UsdUVTexture`` shaders must point at a file that resolves."""
+
+    id = 'material.textures'
+    description = 'Texture files exist.'
+
+    def check(self, ctx: CheckContext) -> list[Issue]:
+        issues = []
+        for prim in traverse_prims(ctx.stage):
+            shader = UsdShade.Shader(prim)
+            if not shader or shader.GetIdAttr().Get() != 'UsdUVTexture':
+                continue
+            file_input = shader.GetInput('file')
+            asset = file_input.Get() if file_input else None
+            authored = asset.path if asset is not None else ''
+            if '<UDIM>' in authored.upper():
+                continue  # UDIM tile sets are resolved per tile by the renderer
+            if not authored:
+                issues.append(self.issue(Severity.ERROR, prim.GetPath(), 'texture shader has no file',
+                                         'set inputs:file or delete the shader', file=''))
+            elif not asset.resolvedPath:
+                issues.append(self.issue(Severity.ERROR, prim.GetPath(), f'texture file not found: {authored}',
+                                         'fix the path or add the file (keep it relative to the layer)',
+                                         file=authored))
+        return issues
+
+
+@register_check
+class UnboundCheck(Check):
+    """Rendered gprims need a material (directly, inherited, or on every face subset)."""
+
+    id = 'material.unbound'
+    description = 'Every rendered gprim has a material.'
+
+    def check(self, ctx: CheckContext) -> list[Issue]:
+        issues = []
+        for prim in traverse_prims(ctx.stage):
+            gprim = UsdGeom.Gprim(prim)
+            if not gprim or gprim.ComputePurpose() == UsdGeom.Tokens.guide or _bound(prim):
+                continue
+            issues.append(self.issue(Severity.WARNING, prim.GetPath(), 'no material bound',
+                                     'bind a material (engines and renderers fall back to a default)'))
+        return issues
+
+
+def _bound(prim) -> bool:
+    """True when the prim, or every one of its material-bind subsets, resolves a material."""
+    api = UsdShade.MaterialBindingAPI(prim)
+    if api.ComputeBoundMaterial()[0]:
+        return True
+    subsets = api.GetMaterialBindSubsets()
+    return bool(subsets) and all(UsdShade.MaterialBindingAPI(s.GetPrim()).ComputeBoundMaterial()[0]
+                                 for s in subsets)

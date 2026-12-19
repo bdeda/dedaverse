@@ -27,7 +27,7 @@ from pxr import Usd, UsdGeom
 
 __all__ = ['MeshData', 'PrimvarData', 'bbox_diagonal', 'face_areas', 'face_edges', 'is_time_sampled',
            'mesh_primvars', 'primvar_expected_size', 'read_attr', 'topology_ok', 'traverse_meshes',
-           'uv_primvars']
+           'traverse_prims', 'uv_primvars']
 
 _UV_TYPES = {'texCoord2f[]', 'texCoord2d[]', 'texCoord2h[]', 'float2[]', 'double2[]', 'half2[]'}
 
@@ -162,16 +162,25 @@ def topology_ok(md: MeshData) -> bool:
 
 
 def traverse_meshes(stage: Usd.Stage) -> Iterator[UsdGeom.Mesh]:
-    """Yield every active, defined mesh once; meshes inside instances are yielded as their prototype prim."""
+    """Yield every active, defined mesh once (see :func:`traverse_prims`)."""
+    for prim in traverse_prims(stage):
+        if prim.IsA(UsdGeom.Mesh):
+            yield UsdGeom.Mesh(prim)
+
+
+def traverse_prims(stage: Usd.Stage) -> Iterator[Usd.Prim]:
+    """Yield every active, defined, non-abstract prim once.
+
+    Prims inside instances are yielded as their prototype prim, so a prototype shared by many
+    instances is visited (and reported) once.
+    """
     seen = set()
     for prim in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies(Usd.PrimDefaultPredicate)):
-        if not prim.IsA(UsdGeom.Mesh):
-            continue
         if prim.IsInstanceProxy():
             prim = prim.GetPrimInPrototype()
         if prim.GetPath() not in seen:
             seen.add(prim.GetPath())
-            yield UsdGeom.Mesh(prim)
+            yield prim
 
 
 def uv_primvars(mesh: UsdGeom.Mesh) -> list[PrimvarData]:
