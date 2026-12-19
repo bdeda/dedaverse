@@ -20,8 +20,9 @@ import numpy as np
 import pytest
 from pxr import Gf, Sdf, UsdGeom
 
-from deda.core.validate._mesh_edit import TimeSampledError, delete_faces, remove_unused_points, weld_points
-from _validate_stages import strip_stage
+from deda.core.validate._mesh_edit import (EditRefusedError, TimeSampledError, delete_faces, remove_unused_points,
+                                           weld_points)
+from _validate_stages import blend_shape_stage, strip_stage
 
 
 def _get(mesh, name):
@@ -112,3 +113,41 @@ class TestPoints:
         mesh.GetPointsAttr().Set(mesh.GetPointsAttr().Get(), 1.0)
         with pytest.raises(TimeSampledError):
             remove_unused_points(mesh)
+
+    def test_weld_refuses_time_sampled_vertex_primvar_without_writing(self):
+        _, mesh = strip_stage()
+        before = _get(mesh, 'faceVertexIndices').tolist()
+        mesh.GetPrim().GetAttribute('primvars:ptId').Set(list(range(8)), 1.0)
+        representative = np.arange(8)
+        representative[5] = 4
+        with pytest.raises(TimeSampledError, match='primvars:ptId'):
+            weld_points(mesh, representative)
+        assert _get(mesh, 'faceVertexIndices').tolist() == before
+
+
+class TestRefusals:
+    def test_delete_faces_refuses_time_sampled_points(self):
+        _, mesh = strip_stage()
+        mesh.GetPointsAttr().Set(mesh.GetPointsAttr().Get(), 1.0)
+        with pytest.raises(TimeSampledError, match='points'):
+            delete_faces(mesh, [0])
+        assert _get(mesh, 'faceVertexCounts').tolist() == [4, 4, 4]
+
+    def test_point_edits_refuse_blend_shape_meshes(self):
+        _, mesh = blend_shape_stage()
+        mesh.GetPointsAttr().Set(list(mesh.GetPointsAttr().Get()) + [Gf.Vec3f(7, 7, 7)])
+        with pytest.raises(EditRefusedError, match='blend shape'):
+            remove_unused_points(mesh)
+        with pytest.raises(EditRefusedError, match='blend shape'):
+            weld_points(mesh, np.arange(7))
+        assert len(_get(mesh, 'points')) == 7
+        assert issubclass(TimeSampledError, EditRefusedError)
+
+    def test_remove_unused_points_slices_velocities(self):
+        _, mesh = strip_stage()
+        mesh.CreateVelocitiesAttr([Gf.Vec3f(k, 0, 0) for k in range(8)])
+        mesh.CreateAccelerationsAttr([Gf.Vec3f(0, k, 0) for k in range(8)])
+        delete_faces(mesh, [2])
+        remove_unused_points(mesh)
+        assert _get(mesh, 'velocities')[:, 0].tolist() == [0, 1, 2, 4, 5, 6]
+        assert _get(mesh, 'accelerations')[:, 1].tolist() == [0, 1, 2, 4, 5, 6]

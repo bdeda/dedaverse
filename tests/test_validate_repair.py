@@ -173,3 +173,33 @@ class TestLocalize:
         attr.default = Sdf.AssetPath('/x/a.usdz[inner.usdz[t.png]]')
         _localize_assets(layer, tmp_path / 'out.usda', None)
         assert attr.default.path == '/x/a.usdz[inner.usdz[t.png]]'
+
+    def test_package_member_outside_output_is_not_extracted(self, tmp_path, caplog):
+        package = tmp_path / 'evil.usdz'
+        with zipfile.ZipFile(package, 'w') as archive:
+            archive.writestr('../../escaped.png', b'x')
+        out = tmp_path / 'deep' / 'er' / 'out.usda'
+        out.parent.mkdir(parents=True)
+        layer = Sdf.Layer.CreateAnonymous('.usda')
+        attr = Sdf.AttributeSpec(Sdf.PrimSpec(layer, 'A', Sdf.SpecifierDef), 'file', Sdf.ValueTypeNames.Asset)
+        attr.default = Sdf.AssetPath(f'{package}[../../escaped.png]')
+        with caplog.at_level(logging.WARNING):
+            _localize_assets(layer, out, None)
+        assert not list(tmp_path.rglob('escaped.png'))
+        assert attr.default.path == f'{package}[../../escaped.png]' and 'outside' in caplog.text
+
+
+class TestVariants:
+    def test_repair_notes_flattened_variant_sets(self, tmp_path, caplog):
+        stage = clean_mesh_stage()
+        vset = stage.GetPrimAtPath('/Asset').GetVariantSets().AddVariantSet('lod')
+        for name in ('high', 'low'):
+            vset.AddVariant(name)
+        vset.SetVariantSelection('high')
+        src = tmp_path / 'v.usda'
+        stage.GetRootLayer().Export(str(src))
+        with caplog.at_level(logging.WARNING):
+            result = repair(src)
+        assert any('/Asset' in n and 'lod' in n and 'high' in n for n in result.notes)
+        assert 'variant' in caplog.text and result.to_dict()['notes'] == result.notes
+        assert repair(write_broken_usda(tmp_path)).notes == []

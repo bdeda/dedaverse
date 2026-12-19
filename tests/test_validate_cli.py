@@ -112,6 +112,15 @@ class TestValidateCommand:
         result = _run(src, '--repair', '--include-appearance', 'mesh.normals_compute')
         assert 'repaired mesh.normals_compute: 1' in result.output
 
+    def test_repair_prints_notes(self, tmp_path):
+        stage = clean_mesh_stage()
+        vset = stage.GetPrimAtPath('/Asset').GetVariantSets().AddVariantSet('lod')
+        vset.AddVariant('a')
+        vset.AddVariant('b')
+        vset.SetVariantSelection('a')
+        result = _run(_write(stage, tmp_path / 'v.usda'), '--repair')
+        assert 'note: ' in result.output and 'lod' in result.output
+
     def test_usage_errors(self, clean, broken, tmp_path):
         assert _run(clean, broken, '--repair', '--output', tmp_path / 'x.usda').exit_code == 2
         assert _run(clean, '--overwrite').exit_code == 2

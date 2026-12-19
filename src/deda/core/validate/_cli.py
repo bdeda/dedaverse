@@ -59,6 +59,8 @@ def validate_command(paths: tuple[Path, ...], profile: str | None, checks: tuple
                 click.echo(report.summary())
                 for check_id, count in result.repaired.items():
                     click.echo(f'repaired {check_id}: {count}')
+                for note in result.notes:
+                    click.echo(f'note: {note}')
                 click.echo(f'wrote {result.output}')
             else:
                 report = validate(path, profile=profile, checks=checks or None)

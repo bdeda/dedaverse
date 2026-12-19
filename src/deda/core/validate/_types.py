@@ -151,16 +151,18 @@ class RepairResult:
         repaired: Items fixed per check id.
         before: Report on the source.
         after: Report on the repaired file.
+        notes: Things the repair changed besides the fixes, e.g. variant sets flattened to their selection.
     """
 
     output: Path
     repaired: dict[str, int]
     before: Report
     after: Report
+    notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         """Return the result as a JSON-safe dict."""
-        return {'output': str(self.output), 'repaired': dict(self.repaired),
+        return {'output': str(self.output), 'repaired': dict(self.repaired), 'notes': list(self.notes),
                 'before': self.before.to_dict(), 'after': self.after.to_dict()}
 
 

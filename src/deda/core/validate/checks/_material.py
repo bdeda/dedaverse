@@ -18,11 +18,13 @@
 """Material checks: every rendered gprim has a material; every texture file resolves."""
 from __future__ import annotations
 
-from pxr import UsdGeom, UsdShade
+from pxr import Usd, UsdGeom, UsdShade
 
 from .._geom import traverse_prims
 from .._registry import register_check
 from .._types import Check, CheckContext, Issue, Severity
+
+_FIX = 'bind a material (engines and renderers fall back to a default)'
 
 
 @register_check
@@ -61,13 +63,25 @@ class UnboundCheck(Check):
     description = 'Every rendered gprim has a material.'
 
     def check(self, ctx: CheckContext) -> list[Issue]:
+        # Bindings depend on where a prim is instanced (the instance or its ancestors may bind), so instance
+        # proxies are tested one by one and summarised once per prototype prim.
+        instances: dict[str, list[int]] = {}
         issues = []
-        for prim in traverse_prims(ctx.stage):
+        for prim in Usd.PrimRange.Stage(ctx.stage, Usd.TraverseInstanceProxies(Usd.PrimDefaultPredicate)):
             gprim = UsdGeom.Gprim(prim)
-            if not gprim or gprim.ComputePurpose() == UsdGeom.Tokens.guide or _bound(prim):
+            if not gprim or gprim.ComputePurpose() == UsdGeom.Tokens.guide:
                 continue
-            issues.append(self.issue(Severity.WARNING, prim.GetPath(), 'no material bound',
-                                     'bind a material (engines and renderers fall back to a default)'))
+            bound = _bound(prim)
+            if prim.IsInstanceProxy():
+                tally = instances.setdefault(str(prim.GetPrimInPrototype().GetPath()), [0, 0])
+                tally[0] += 1
+                tally[1] += not bound
+            elif not bound:
+                issues.append(self.issue(Severity.WARNING, prim.GetPath(), 'no material bound', _FIX))
+        for path, (total, unbound) in instances.items():
+            if unbound:
+                issues.append(self.issue(Severity.WARNING, path, f'no material bound on {unbound} of {total} '
+                                         'instances', _FIX, instances=total, unbound=unbound))
         return issues
 
 

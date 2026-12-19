@@ -17,8 +17,9 @@
 # ###################################################################################
 """Topology edits that keep every per-face, per-corner and per-point array in step.
 
-All edits write at the default time code. They refuse (``TimeSampledError``) to touch a mesh whose
-affected attributes are animated, so a repair can never hide animation behind a default value.
+All edits write at the default time code. They refuse (:class:`EditRefusedError`) to touch a mesh whose
+affected attributes are animated, so a repair can never hide animation behind a default value, and refuse
+point edits on meshes with blend shapes, whose offsets are indexed by point.
 """
 from __future__ import annotations
 
@@ -26,16 +27,20 @@ import logging
 from collections.abc import Sequence
 
 import numpy as np
-from pxr import Usd, UsdGeom
+from pxr import Usd, UsdGeom, UsdSkel
 
 from ._geom import MeshData, PrimvarData, is_time_sampled, mesh_primvars, read_attr
 
-__all__ = ['TimeSampledError', 'delete_faces', 'remove_unused_points', 'weld_points']
+__all__ = ['EditRefusedError', 'TimeSampledError', 'delete_faces', 'remove_unused_points', 'weld_points']
 
 log = logging.getLogger(__name__)
 
 
-class TimeSampledError(RuntimeError):
+class EditRefusedError(RuntimeError):
+    """An edit was refused before anything was written."""
+
+
+class TimeSampledError(EditRefusedError):
     """An attribute an edit would rewrite is time-sampled."""
 
 
@@ -52,7 +57,7 @@ def delete_faces(mesh: UsdGeom.Mesh, faces: Sequence[int]) -> int:
         The number of faces deleted.
 
     Raises:
-        TimeSampledError: If an affected attribute is time-sampled (nothing is written).
+        TimeSampledError: If an affected attribute (points included) is time-sampled (nothing is written).
     """
     md = MeshData.from_mesh(mesh)
     faces = np.asarray(faces, np.int64)
@@ -65,7 +70,7 @@ def delete_faces(mesh: UsdGeom.Mesh, faces: Sequence[int]) -> int:
     per_face = [p for p in mesh_primvars(mesh) if p.interpolation == UsdGeom.Tokens.uniform]
     per_corner = [p for p in mesh_primvars(mesh) if p.interpolation == UsdGeom.Tokens.faceVarying]
     subsets = [s for s in UsdGeom.Subset.GetAllGeomSubsets(mesh) if s.GetElementTypeAttr().Get() == 'face']
-    _refuse_time_samples(mesh, [mesh.GetFaceVertexCountsAttr(), mesh.GetFaceVertexIndicesAttr()]
+    _refuse_time_samples(mesh, [mesh.GetPointsAttr(), mesh.GetFaceVertexCountsAttr(), mesh.GetFaceVertexIndicesAttr()]
                          + [_target(p) for p in per_face + per_corner] + [s.GetIndicesAttr() for s in subsets])
 
     _write(mesh.GetFaceVertexCountsAttr(), md.counts[keep_face])
@@ -94,22 +99,22 @@ def remove_unused_points(mesh: UsdGeom.Mesh) -> int:
         The number of points removed.
 
     Raises:
-        TimeSampledError: If an affected attribute is time-sampled (nothing is written).
+        EditRefusedError: If the mesh has blend shapes, or (``TimeSampledError``) an affected attribute is
+            time-sampled; nothing is written.
     """
     md = MeshData.from_mesh(mesh)
     used = np.zeros(md.num_points, bool)
     used[md.indices[(md.indices >= 0) & (md.indices < md.num_points)]] = True
     if used.all():
         return 0
-    per_point = [p for p in mesh_primvars(mesh)
-                 if p.interpolation in (UsdGeom.Tokens.vertex, UsdGeom.Tokens.varying)]
-    _refuse_time_samples(mesh, [mesh.GetPointsAttr(), mesh.GetFaceVertexIndicesAttr()]
-                         + [_target(p) for p in per_point])
+    per_point, extra = _refuse_point_edit(mesh)
     new_index = np.cumsum(used) - 1
     _write(mesh.GetPointsAttr(), md.points[used])
     _write(mesh.GetFaceVertexIndicesAttr(), new_index[md.indices])
     for pv in per_point:
         _slice_elements(mesh, pv, used)
+    for attr in extra:
+        _write(attr, np.asarray(attr.Get())[used])
     if mesh.GetExtentAttr().HasAuthoredValue():
         extent = UsdGeom.Boundable.ComputeExtentFromPlugins(mesh, Usd.TimeCode.Default())
         if extent is not None:
@@ -128,12 +133,31 @@ def weld_points(mesh: UsdGeom.Mesh, representative: np.ndarray) -> int:
         The number of points removed.
 
     Raises:
-        TimeSampledError: If an affected attribute is time-sampled (nothing is written).
+        EditRefusedError: If the mesh has blend shapes, or (``TimeSampledError``) an affected attribute is
+            time-sampled; nothing is written.
     """
     md = MeshData.from_mesh(mesh)
-    _refuse_time_samples(mesh, [mesh.GetFaceVertexIndicesAttr(), mesh.GetPointsAttr()])
+    _refuse_point_edit(mesh)
     _write(mesh.GetFaceVertexIndicesAttr(), np.asarray(representative, np.int64)[md.indices])
     return remove_unused_points(mesh)
+
+
+def _refuse_point_edit(mesh: UsdGeom.Mesh) -> tuple[list[PrimvarData], list[Usd.Attribute]]:
+    """Refuse point edits on blend-shape or animated meshes; return the per-point primvars and attributes.
+
+    Raises:
+        EditRefusedError: If the mesh has blend shapes, or an affected attribute is time-sampled.
+    """
+    binding = UsdSkel.BindingAPI(mesh.GetPrim())
+    if binding.GetBlendShapeTargetsRel().GetTargets() or binding.GetBlendShapesAttr().HasAuthoredValue():
+        raise EditRefusedError(f'{mesh.GetPath()}: has blend shapes (offsets are indexed by point); not editing '
+                               'points')
+    per_point = [p for p in mesh_primvars(mesh)
+                 if p.interpolation in (UsdGeom.Tokens.vertex, UsdGeom.Tokens.varying)]
+    extra = [a for a in (mesh.GetVelocitiesAttr(), mesh.GetAccelerationsAttr()) if a.HasAuthoredValue()]
+    _refuse_time_samples(mesh, [mesh.GetPointsAttr(), mesh.GetFaceVertexIndicesAttr()]
+                         + [_target(p) for p in per_point] + extra)
+    return per_point, extra
 
 
 def _refuse_time_samples(mesh: UsdGeom.Mesh, attrs: list[Usd.Attribute]) -> None:

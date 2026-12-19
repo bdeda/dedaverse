@@ -56,6 +56,20 @@ class TestBinding:
         UsdShade.MaterialBindingAPI(stage.GetPrimAtPath('/Asset/Geo/Cube/b')).UnbindAllBindings()
         assert [i.prim for i in _issues(stage, 'material.unbound')] == ['/Asset/Geo/Cube']
 
+    def test_binding_on_instances_is_seen(self):
+        stage = instanced_stage(3)
+        material = UsdShade.Material(stage.GetPrimAtPath('/Asset/Mtl/M'))
+        for i in range(3):
+            UsdShade.MaterialBindingAPI.Apply(stage.GetPrimAtPath(f'/Asset/Inst{i}')).Bind(material)
+        assert _issues(stage, 'material.unbound') == []
+
+    def test_partly_bound_instances_reported_once_with_counts(self):
+        stage = instanced_stage(3)
+        material = UsdShade.Material(stage.GetPrimAtPath('/Asset/Mtl/M'))
+        UsdShade.MaterialBindingAPI.Apply(stage.GetPrimAtPath('/Asset/Inst0')).Bind(material)
+        [issue] = _issues(stage, 'material.unbound')
+        assert issue.data == {'instances': 3, 'unbound': 2} and issue.prim.startswith('/__Prototype')
+
     def test_instanced_prototype_reported_once(self):
         stage = instanced_stage(4)
         assert [i.prim.startswith('/__Prototype') for i in _issues(stage, 'material.unbound')] == [True]

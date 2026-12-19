@@ -176,3 +176,15 @@ def skinned_stage(element_size: int = 2) -> tuple[Usd.Stage, UsdGeom.Mesh]:
     binding.CreateJointWeightsPrimvar(False, element_size).Set(weights * 8)
     binding.CreateGeomBindTransformAttr(Gf.Matrix4d(1))
     return stage, mesh
+
+
+def blend_shape_stage() -> tuple[Usd.Stage, UsdGeom.Mesh]:
+    """``two_triangle_stage(seam=False)`` (redundant points 1/4 and 2/5) with a blend shape whose offsets differ
+    on the coincident points, so welding them would break the shape."""
+    stage, mesh = two_triangle_stage(seam=False)
+    binding = UsdSkel.BindingAPI.Apply(mesh.GetPrim())
+    shape = UsdSkel.BlendShape.Define(stage, '/Tris/Open')
+    shape.CreateOffsetsAttr([Gf.Vec3f(0, 0, k) for k in range(6)])
+    binding.CreateBlendShapesAttr(['Open'])
+    binding.CreateBlendShapeTargetsRel().SetTargets([shape.GetPath()])
+    return stage, mesh

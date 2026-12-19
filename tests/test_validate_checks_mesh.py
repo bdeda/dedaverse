@@ -23,7 +23,7 @@ import numpy as np
 from pxr import Gf, Sdf, Usd, UsdGeom
 
 from deda.core.validate import PROFILES, Severity, validate
-from _validate_stages import clean_mesh_stage, instanced_stage, run_repair, two_triangle_stage
+from _validate_stages import blend_shape_stage, clean_mesh_stage, instanced_stage, run_repair, two_triangle_stage
 
 CUBE = '/Asset/Geo/Cube'
 
@@ -400,3 +400,51 @@ class TestUVs:
         assert _issues(stage, 'mesh.uvs')[0].data['faces'] == 2
         UsdGeom.PrimvarsAPI(mesh).GetPrimvar('st').Set([Gf.Vec2f(0, 0)] * 5)   # primvar_size owns this
         assert _issues(stage, 'mesh.uvs') == []
+
+
+class TestRepairSafety:
+    def test_weld_deletes_faces_it_collapses(self):
+        stage = Usd.Stage.CreateInMemory()
+        mesh = UsdGeom.Mesh.Define(stage, '/Sliver')
+        mesh.CreatePointsAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 1, 0), Gf.Vec3f(1 + 1e-7, 0, 0)])
+        mesh.CreateFaceVertexCountsAttr([3, 3])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 1, 3, 2])     # face 1 is a real (tiny) sliver
+        mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+        assert _issues(stage, 'mesh.degenerate_faces') == []
+        assert run_repair(stage, 'mesh.duplicate_vertices') == 1
+        assert list(mesh.GetFaceVertexCountsAttr().Get()) == [3]
+        assert _issues(stage, 'mesh.degenerate_faces') == [] and _issues(stage, 'mesh.nonmanifold_edges') == []
+
+    def test_degenerate_repair_keeps_mesh_when_every_face_degenerate(self, caplog):
+        stage = clean_mesh_stage()
+        _cube(stage).GetPointsAttr().Set([Gf.Vec3f(0, 0, 0)] * 8)
+        [issue] = _issues(stage, 'mesh.degenerate_faces')
+        assert not issue.repairable and issue.data['faces'] == 6
+        with caplog.at_level(logging.WARNING):
+            assert run_repair(stage, 'mesh.degenerate_faces') == 0
+        assert len(_cube(stage).GetFaceVertexCountsAttr().Get()) == 6
+
+    def test_blend_shape_mesh_not_welded(self, caplog):
+        stage, mesh = blend_shape_stage()
+        with caplog.at_level(logging.WARNING):
+            assert run_repair(stage, 'mesh.duplicate_vertices') == 0
+        assert 'blend shape' in caplog.text and len(mesh.GetPointsAttr().Get()) == 6
+
+
+class TestSubdivisionScheme:
+    def test_unauthored_scheme_warned_with_opt_in_repair(self):
+        stage = clean_mesh_stage()
+        mesh = _cube(stage)
+        mesh.GetSubdivisionSchemeAttr().Clear()
+        [issue] = _issues(stage, 'mesh.subdivision_scheme')
+        assert issue.severity == Severity.WARNING and issue.repairable and 'catmullClark' in issue.message
+        from deda.core.validate import select_checks
+        assert select_checks(['mesh.subdivision_scheme'])[0].repair_changes_appearance
+        assert run_repair(stage, 'mesh.subdivision_scheme') == 1
+        assert mesh.GetSubdivisionSchemeAttr().Get() == UsdGeom.Tokens.none
+        assert _issues(stage, 'mesh.subdivision_scheme') == []
+
+    def test_authored_catmull_clark_is_deliberate(self):
+        stage = clean_mesh_stage()
+        _cube(stage).GetSubdivisionSchemeAttr().Set(UsdGeom.Tokens.catmullClark)
+        assert _issues(stage, 'mesh.subdivision_scheme') == []

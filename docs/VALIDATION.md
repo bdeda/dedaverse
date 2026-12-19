@@ -61,17 +61,18 @@ closer than `1e-6·d` coincide. Skin weights may differ from 1 by `1e-3`.
 | `mesh.topology` | Missing points/counts/indices, count mismatch, out-of-range indices, faces with < 3 vertices; empty meshes (warning) | error | Delete faces with < 3 vertices or bad indices |
 | `mesh.nonfinite` | NaN/inf in points or float primvars | error | — |
 | `mesh.primvar_size` | Primvar sizes that don't match their interpolation; indices out of range | error | — |
-| `mesh.degenerate_faces` | Zero-area faces | warning | Delete them |
-| `mesh.duplicate_vertices` | Coincident vertices whose UVs, normals, skin and other per-vertex data also match. Coincident vertices along UV seams are **not** reported | warning | Weld |
+| `mesh.degenerate_faces` | Zero-area faces | warning | Delete them (never every face of a mesh) |
+| `mesh.duplicate_vertices` | Coincident vertices whose UVs, normals, skin and other per-vertex data also match. Coincident vertices along UV seams are **not** reported | warning | Weld, then delete faces the weld collapsed |
 | `mesh.unused_vertices` | Points no face uses | warning | Remove |
 | `mesh.nonmanifold_edges` | Edges shared by more than two faces | warning | — |
 | `mesh.ngons` | Faces with more than 4 vertices | profile | — |
 | `mesh.normals` | Missing normals on polygonal meshes; zero-length or non-unit normals | warning | Normalise |
 | `mesh.normals_compute` | Meshes that could get computed smooth normals | info | **Opt-in**: author smooth vertex normals |
+| `mesh.subdivision_scheme` | `subdivisionScheme` not authored, so USD treats the mesh as Catmull-Clark (common in GLB conversions) | warning | **Opt-in**: author `none` |
 | `mesh.uvs` | No UV set, too many UV sets, faces with zero UV area | error / warning | — |
 | `mesh.extent` | Extent missing or stale | warning | Recompute |
 | `mesh.budget` | Triangles over the profile budget | warning | — |
-| `material.unbound` | Rendered gprims with no material (directly, inherited or on every subset) | warning | — |
+| `material.unbound` | Rendered gprims with no material (directly, inherited or on every subset). Instances are tested where they are placed, so bindings on the instance count | warning | — |
 | `material.textures` | `UsdUVTexture` files that don't resolve (UDIM sets are skipped) | error | — |
 | `skin.binding` | Skinned mesh without a skeleton; no `geomBindTransform` | error / warning | — |
 | `skin.indices` | Joint indices/weights not sized for the points; indices out of range of the joints | error | — |
@@ -87,9 +88,15 @@ Meshes inside instances are checked (and reported) once, at their prototype.
   replaced with `overwrite=True` / `--overwrite`, and the output may never be the source.
 - The stage is flattened in memory, repairs run in a fixed order (topology, faces, vertices, normals, skin, extent),
   each seeing the previous ones, and the output is validated again (`RepairResult.after`).
-- **Appearance-changing repairs** (today: `mesh.normals_compute`, which loses hard edges) run only when named in
+- **Appearance-changing repairs** (`mesh.normals_compute`, which loses hard edges, and `mesh.subdivision_scheme`,
+  which stops renderers subdividing) run only when named in
   `include_appearance` / `--include-appearance`. `--repair` alone never changes how an asset looks.
 - Animated (time-sampled) geometry is never edited: the mesh is skipped with a warning and stays in the report.
+- Point edits (weld, unused-point removal) are refused on meshes with blend shapes, whose offsets are indexed by
+  point; the mesh is skipped with a warning. `velocities` and `accelerations` are kept in step.
+- Flattening keeps only the selected variant of each variant set. `RepairResult.notes` (and `note:` lines from the
+  command) list every variant set that lost variants.
+- Texture files inside a source `.usdz` whose names would land outside the output folder are not extracted.
 - There is no automatic triangulation of n-gons (fan triangulation breaks concave faces) and no axis or unit
   conversion (that is an artist's decision).
 - `.usdz` outputs are repackaged with their textures; textures inside a source package are extracted from it.

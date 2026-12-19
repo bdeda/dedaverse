@@ -52,7 +52,8 @@ def repair(source: str | Path, output: str | Path | None = None, *,
     The source stage is flattened in memory, every selected check that can repair fixes what it
     finds (in repair order, each seeing the previous fixes), and the result is written to ``output``.
     ``.usdz`` outputs are repackaged with their textures. Repairs that change how the asset looks
-    run only when their check id is in ``include_appearance``.
+    run only when their check id is in ``include_appearance``. Flattening keeps only the selected
+    variant of each variant set; :attr:`RepairResult.notes` lists the variant sets affected.
 
     Args:
         source: The USD file to repair.
@@ -85,6 +86,9 @@ def repair(source: str | Path, output: str | Path | None = None, *,
     selected = select_checks(checks)
     stage, _ = _open(source)
     before = validate(stage, resolved, checks)
+    notes = _variant_notes(stage)
+    for note in notes:
+        log.warning('Repair flattens variants: %s', note)
     layer = stage.Flatten()
     work = Usd.Stage.Open(layer)
     ctx = CheckContext(work, resolved)
@@ -100,7 +104,7 @@ def repair(source: str | Path, output: str | Path | None = None, *,
             log.info('Repaired %s: %d', check.id, count)
     output.parent.mkdir(parents=True, exist_ok=True)
     _write(layer, output)
-    return RepairResult(output, repaired, before, validate(output, resolved, checks))
+    return RepairResult(output, repaired, before, validate(output, resolved, checks), notes)
 
 
 def validate(source: str | Path | Usd.Stage, profile: str | Profile | None = None,
@@ -152,7 +156,10 @@ def _localize_assets(layer: Sdf.Layer, output: Path, package_dir: Path | None) -
             package, inner = Ar.SplitPackageRelativePathOuter(path)
             if Ar.IsPackageRelativePath(inner) or not zipfile.is_zipfile(package):
                 return path
-            target = extract_root / inner
+            target = (extract_root / inner).resolve()
+            if not target.is_relative_to(extract_root.resolve()):
+                log.warning('Not extracting %s: it would be written outside %s', path, extract_root)
+                return path
             target.parent.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(package) as archive:
                 target.write_bytes(archive.read(inner))
@@ -185,6 +192,20 @@ def _run_check(check, ctx: CheckContext) -> list[Issue]:
         log.exception('Validation check %s crashed', check.id)
         return [Issue(f'{check.id}.crashed', Severity.ERROR, '', f'{type(err).__name__}: {err}',
                       'report this as a bug in the check')]
+
+
+def _variant_notes(stage: Usd.Stage) -> list[str]:
+    """Describe every variant set with more than one variant (flattening keeps only the selection)."""
+    notes = []
+    for prim in stage.Traverse():
+        variant_sets = prim.GetVariantSets()
+        for name in variant_sets.GetNames():
+            variant_set = variant_sets.GetVariantSet(name)
+            others = [v for v in variant_set.GetVariantNames() if v != variant_set.GetVariantSelection()]
+            if len(variant_set.GetVariantNames()) > 1:
+                notes.append(f'{prim.GetPath()}: variant set {name!r} flattened to '
+                             f'{variant_set.GetVariantSelection()!r}; dropped {", ".join(others)}')
+    return notes
 
 
 def _write(layer: Sdf.Layer, output: Path) -> None:

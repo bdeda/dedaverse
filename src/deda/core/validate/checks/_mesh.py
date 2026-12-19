@@ -27,7 +27,7 @@ from pxr import Gf, UsdGeom
 
 from .._geom import (MeshData, PrimvarData, bbox_diagonal, face_areas, face_edges, is_time_sampled, mesh_primvars,
                      primvar_expected_size, read_attr, topology_ok, traverse_meshes, uv_primvars)
-from .._mesh_edit import TimeSampledError, delete_faces, remove_unused_points, weld_points
+from .._mesh_edit import EditRefusedError, delete_faces, remove_unused_points, weld_points
 from .._registry import register_check
 from .._types import Check, CheckContext, Issue, Severity
 
@@ -70,16 +70,20 @@ class DegenerateFacesCheck(Check):
         for mesh, md in _meshes(ctx, valid=True):
             faces = np.flatnonzero(self._degenerate(md, ctx))
             if len(faces):
-                issues.append(self.issue(Severity.WARNING, mesh.GetPath(), f'{len(faces)} zero-area faces',
-                                         'delete them (auto-repair) or fix them in the DCC',
-                                         faces=len(faces), first=faces[:_FIRST].tolist()))
+                issue = self.issue(Severity.WARNING, mesh.GetPath(), f'{len(faces)} zero-area faces',
+                                   'delete them (auto-repair) or fix them in the DCC',
+                                   faces=len(faces), first=faces[:_FIRST].tolist())
+                issues.append(issue if len(faces) < md.num_faces else _unfixable(issue))
         return issues
 
     def repair(self, ctx: CheckContext, issues: list[Issue]) -> int:
         fixed = 0
-        for mesh, md in _meshes_for(ctx, issues):
-            if topology_ok(md):
-                fixed += _logged(delete_faces, mesh, np.flatnonzero(self._degenerate(md, ctx)))
+        for mesh, md in _meshes_for(ctx, issues):  # issues come from check() on this stage: topology is sound
+            faces = np.flatnonzero(self._degenerate(md, ctx))
+            if len(faces) == md.num_faces:
+                log.warning('%s: every face is zero-area; not deleting the whole mesh', mesh.GetPath())
+                continue
+            fixed += _logged(delete_faces, mesh, faces)
         return fixed
 
     @staticmethod
@@ -115,10 +119,11 @@ class DuplicateVerticesCheck(Check):
 
     def repair(self, ctx: CheckContext, issues: list[Issue]) -> int:
         fixed = 0
-        for mesh, md in _meshes_for(ctx, issues):
-            representative = _representatives(mesh, md, ctx) if topology_ok(md) else None
-            if representative is not None:
-                fixed += _logged(weld_points, mesh, representative)
+        for mesh, md in _meshes_for(ctx, issues):  # issues come from check() on this stage: representatives exist
+            welded = _logged(weld_points, mesh, _representatives(mesh, md, ctx))
+            if welded:
+                _delete_collapsed_faces(mesh)
+            fixed += welded
         return fixed
 
 
@@ -316,6 +321,35 @@ class PrimvarSizeCheck(Check):
 
 
 @register_check
+class SubdivisionSchemeCheck(Check):
+    """``subdivisionScheme`` should be authored: USD's fallback makes every mesh a Catmull-Clark surface.
+
+    Converters (e.g. GLB to USD) often leave it unauthored, so renderers subdivide polygonal meshes and
+    normals are treated as optional. Authoring ``none`` changes how renderers draw the mesh, so the
+    repair is opt-in.
+    """
+
+    id = 'mesh.subdivision_scheme'
+    description = 'subdivisionScheme is authored.'
+    repair_order = 59
+    repair_changes_appearance = True
+
+    def check(self, ctx: CheckContext) -> list[Issue]:
+        return [self.issue(Severity.WARNING, mesh.GetPath(),
+                           'subdivisionScheme not authored; USD treats the mesh as a catmullClark subdivision surface',
+                           'author subdivisionScheme = "none" on polygonal (game, scan, generated) meshes; repair '
+                           'with include_appearance=["mesh.subdivision_scheme"]')
+                for mesh, md in _meshes(ctx) if md.num_faces and not mesh.GetSubdivisionSchemeAttr().HasAuthoredValue()]
+
+    def repair(self, ctx: CheckContext, issues: list[Issue]) -> int:
+        fixed = 0
+        for mesh, _ in _meshes_for(ctx, issues):
+            mesh.GetSubdivisionSchemeAttr().Set(UsdGeom.Tokens.none)
+            fixed += 1
+        return fixed
+
+
+@register_check
 class TopologyCheck(Check):
     """Points, face counts and face indices must exist and agree."""
 
@@ -338,7 +372,7 @@ class TopologyCheck(Check):
                 continue
             try:
                 fixed += delete_faces(mesh, np.flatnonzero(_bad_faces(md)))
-            except TimeSampledError as err:
+            except EditRefusedError as err:
                 log.warning('%s', err)
         return fixed
 
@@ -435,6 +469,16 @@ def _corner_values(pv: PrimvarData, md: MeshData) -> np.ndarray | None:
     return None
 
 
+def _delete_collapsed_faces(mesh: UsdGeom.Mesh) -> None:
+    """Delete faces left with fewer than 3 distinct corners (e.g. by welding), then their unused points."""
+    md = MeshData.from_mesh(mesh)
+    edges = face_edges(md)
+    repeated = np.bincount(np.repeat(np.arange(md.num_faces), md.counts), weights=edges[:, 0] == edges[:, 1],
+                           minlength=md.num_faces)
+    collapsed = np.flatnonzero(md.counts - repeated < 3)
+    if len(collapsed) and _logged(delete_faces, mesh, collapsed):
+        _logged(remove_unused_points, mesh)
+
 def _extent(md: MeshData) -> np.ndarray:
     """Axis-aligned bounds of the points as ``[[min], [max]]``."""
     return np.stack([md.points.min(axis=0), md.points.max(axis=0)])
@@ -452,10 +496,10 @@ def _flat_values(pv: PrimvarData) -> np.ndarray:
 
 
 def _logged(edit, mesh: UsdGeom.Mesh, *args) -> int:
-    """Run a mesh edit; a time-sampled mesh is logged and skipped (0)."""
+    """Run a mesh edit; a refused edit (animated or blend-shape mesh) is logged and skipped (0)."""
     try:
         return edit(mesh, *args)
-    except TimeSampledError as err:
+    except EditRefusedError as err:
         log.warning('%s', err)
         return 0
 
@@ -507,11 +551,6 @@ def _primvar_problem(pv, md: MeshData) -> str:
     return ''
 
 
-def _unfixable(issue: Issue) -> Issue:
-    """Mark an issue as not auto-repairable (its check repairs other cases)."""
-    return dataclasses.replace(issue, repairable=False)
-
-
 def _representatives(mesh: UsdGeom.Mesh, md: MeshData, ctx: CheckContext) -> np.ndarray | None:
     """For every point, the lowest-index point it duplicates (position and vertex data), or None if undefined."""
     diagonal = bbox_diagonal(md.points)
@@ -530,6 +569,11 @@ def _representatives(mesh: UsdGeom.Mesh, md: MeshData, ctx: CheckContext) -> np.
     lowest = np.full(inverse.max() + 1, md.num_points)
     np.minimum.at(lowest, inverse, np.arange(md.num_points))
     return lowest[inverse]
+
+
+def _unfixable(issue: Issue) -> Issue:
+    """Mark an issue as not auto-repairable (its check repairs other cases)."""
+    return dataclasses.replace(issue, repairable=False)
 
 
 def _uv_areas(corners: np.ndarray, md: MeshData) -> np.ndarray:
