@@ -210,6 +210,12 @@ reason) before an item enters the Director's inbox.
 
 Creative judgement stays with the Director. The checks keep technical defects out of the review.
 
+**Status.** The technical model, surfacing and rig checks now exist in `deda.core.validate` (`dedaverse validate`):
+topology, degenerate and duplicate geometry, normals, UVs and UV set limits, material bindings and texture files,
+skin weights and influences per vertex, skeleton transforms, plus OpenUSD's built-in validators, with per-engine
+profiles and copy-only auto-repair. See [VALIDATION.md](../VALIDATION.md). Naming, budgets per part/LOD, texel
+density and library-range checks remain to be added on that framework.
+
 ---
 
 ## 10.9 Gap G — Task management without Jira
