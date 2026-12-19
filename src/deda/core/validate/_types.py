@@ -95,9 +95,9 @@ class Check:
             The number of items fixed.
 
         Raises:
-            NotImplementedError: Always, on the base class.
+            TypeError: When the check has no repair (see :meth:`can_repair`).
         """
-        raise NotImplementedError(f'{type(self).__name__}.repair')
+        raise TypeError(f'{type(self).__name__} ({self.id}) has no repair')
 
 
 @dataclass

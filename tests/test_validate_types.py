@@ -89,7 +89,7 @@ class TestCheck:
         ctx = CheckContext(stage=None, profile=None)
         with pytest.raises(NotImplementedError):
             Check().check(ctx)
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(TypeError, match='no repair'):
             Check().repair(ctx, [])
 
 
