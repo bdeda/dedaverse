@@ -59,6 +59,7 @@ def _import_deda_core() -> None:
     import deda.core.validate  # noqa: F401
     import deda.core.validate._profiles  # noqa: F401
     import deda.core.validate._geom  # noqa: F401
+    import deda.core.validate._mesh_edit  # noqa: F401
     import deda.core.validate._registry  # noqa: F401
     import deda.core.validate._runner  # noqa: F401
     import deda.core.validate._types  # noqa: F401

@@ -67,3 +67,31 @@ def instanced_stage(count: int = 3) -> Usd.Stage:
         prim.GetReferences().AddInternalReference(proto.GetPath())
         prim.SetInstanceable(True)
     return stage
+
+
+def strip_stage() -> tuple[Usd.Stage, UsdGeom.Mesh]:
+    """Three quads in a row (8 points) carrying one primvar of every interpolation, plus a face subset.
+
+    Faces: 0 = (0,1,5,4), 1 = (1,2,6,5), 2 = (2,3,7,6). Primvars:
+    ``faceId`` uniform ints [10, 11, 12]; ``st`` faceVarying, indexed (4 values, 12 indices);
+    ``ptId`` vertex ints 0..7; skin ``primvars:skel:jointIndices``/``jointWeights`` vertex, elementSize 2.
+    Subset ``mid`` holds faces [1, 2].
+    """
+    stage = Usd.Stage.CreateInMemory('strip.usda')
+    mesh = UsdGeom.Mesh.Define(stage, '/Strip')
+    mesh.CreatePointsAttr([Gf.Vec3f(x, y, 0) for y in (0, 1) for x in range(4)])
+    mesh.CreateFaceVertexCountsAttr([4, 4, 4])
+    mesh.CreateFaceVertexIndicesAttr([0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6])
+    mesh.CreateExtentAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(3, 1, 0)])
+    api = UsdGeom.PrimvarsAPI(mesh)
+    api.CreatePrimvar('faceId', Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.uniform).Set([10, 11, 12])
+    st = api.CreatePrimvar('st', Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.faceVarying)
+    st.Set([Gf.Vec2f(*uv) for uv in QUAD_UVS])
+    st.SetIndices([0, 1, 2, 3] * 3)
+    api.CreatePrimvar('ptId', Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.vertex).Set(list(range(8)))
+    api.CreatePrimvar('skel:jointIndices', Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.vertex, 2).Set(
+        [v for i in range(8) for v in (i % 3, (i + 1) % 3)])
+    api.CreatePrimvar('skel:jointWeights', Sdf.ValueTypeNames.FloatArray, UsdGeom.Tokens.vertex, 2).Set(
+        [v for i in range(8) for v in (0.75, 0.25)])
+    UsdGeom.Subset.CreateGeomSubset(mesh, 'mid', UsdGeom.Tokens.face, [1, 2])
+    return stage, mesh
