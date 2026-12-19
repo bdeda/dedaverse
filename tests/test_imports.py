@@ -64,6 +64,7 @@ def _import_deda_core() -> None:
     import deda.core.validate._runner  # noqa: F401
     import deda.core.validate._types  # noqa: F401
     import deda.core.validate.checks  # noqa: F401
+    import deda.core.validate.checks._mesh  # noqa: F401
     import deda.core.validate.checks._stage  # noqa: F401
     import deda.core.validate.checks._usd_builtin  # noqa: F401
     import deda.core.finder._adobe  # noqa: F401
