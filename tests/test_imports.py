@@ -58,7 +58,9 @@ def _import_deda_core() -> None:
     import deda.core.finder  # noqa: F401
     import deda.core.validate  # noqa: F401
     import deda.core.validate._profiles  # noqa: F401
+    import deda.core.validate._geom  # noqa: F401
     import deda.core.validate._registry  # noqa: F401
+    import deda.core.validate._runner  # noqa: F401
     import deda.core.validate._types  # noqa: F401
     import deda.core.validate.checks  # noqa: F401
     import deda.core.finder._adobe  # noqa: F401

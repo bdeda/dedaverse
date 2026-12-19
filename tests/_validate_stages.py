@@ -55,3 +55,15 @@ def set_cube(mesh: UsdGeom.Mesh) -> None:
     st = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar('st', Sdf.ValueTypeNames.TexCoord2fArray,
                                                  UsdGeom.Tokens.faceVarying)
     st.Set([Gf.Vec2f(*uv) for _ in CUBE_FACES for uv in QUAD_UVS])
+
+
+def instanced_stage(count: int = 3) -> Usd.Stage:
+    """``count`` instanceable references to one class prim holding the clean cube."""
+    stage = clean_mesh_stage()
+    proto = stage.CreateClassPrim('/Proto')
+    set_cube(UsdGeom.Mesh.Define(stage, '/Proto/Cube'))
+    for i in range(count):
+        prim = stage.DefinePrim(f'/Asset/Inst{i}', 'Xform')
+        prim.GetReferences().AddInternalReference(proto.GetPath())
+        prim.SetInstanceable(True)
+    return stage
