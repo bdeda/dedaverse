@@ -36,11 +36,15 @@ if platform.system() == 'Windows' and os.getenv('WING_DEBUG'):
             sys.path = sys.path[1:]
 
 import deda.app
+from deda.core.validate._cli import validate_command
 
 
 @click.group()
 def dedaverse():
     pass
+
+
+dedaverse.add_command(validate_command)
 
 
 @dedaverse.command()
