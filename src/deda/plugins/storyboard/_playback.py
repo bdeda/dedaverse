@@ -26,12 +26,17 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
-from PySide6 import QtCore, QtMultimedia
+from PySide6 import QtCore
 
 from ._audio import CHANNELS, SAMPLE_RATE, mix_audio
 from ._model import Cut
+from ._multimedia import audio_format, load_multimedia
+
+if TYPE_CHECKING:
+    from PySide6 import QtMultimedia
 
 __all__ = ['PlayRange', 'Player', 'open_audio_sink']
 
@@ -155,7 +160,7 @@ class Player(QtCore.QObject):
             self._device = self._sink.start() if self._sink is not None else None
             if self._device is None:
                 self._close_sink()
-                self.message.emit('No audio device is available, so this plays without sound.')
+                self.message.emit('No audio output is available, so this plays without sound.')
         self._began = self._clock()
         self._timer.start()
         self.playing_changed.emit(True)
@@ -211,14 +216,14 @@ class Player(QtCore.QObject):
 
 def open_audio_sink() -> QtMultimedia.QAudioSink | None:
     """Return a sink on the default audio device, or ``None`` if there is none that takes our format."""
-    device = QtMultimedia.QMediaDevices.defaultAudioOutput()
-    wanted = QtMultimedia.QAudioFormat()
-    wanted.setSampleRate(SAMPLE_RATE)
-    wanted.setChannelCount(CHANNELS)
-    wanted.setSampleFormat(QtMultimedia.QAudioFormat.SampleFormat.Int16)
+    multimedia = load_multimedia()
+    if multimedia is None:
+        return None
+    device = multimedia.QMediaDevices.defaultAudioOutput()
+    wanted = audio_format(multimedia, SAMPLE_RATE, CHANNELS)
     if device.isNull() or not device.isFormatSupported(wanted):
         log.warning('No usable audio output device')
         return None
-    sink = QtMultimedia.QAudioSink(device, wanted)
+    sink = multimedia.QAudioSink(device, wanted)
     sink.setBufferSize(int(_BUFFER_SECONDS * SAMPLE_RATE) * _SAMPLE_BYTES)
     return sink

@@ -16,9 +16,12 @@
 #
 # ###################################################################################
 """Builders shared by the storyboard tests."""
+import enum
 import wave
+from types import SimpleNamespace
 
 import numpy as np
+from PySide6 import QtCore
 
 from deda.plugins.storyboard import Cut, Plate, ShotSpec, StageTake, Transition
 
@@ -53,3 +56,77 @@ def make_wav(path, seconds=1.0, level=8000, rate=48000):
         handle.setframerate(rate)
         handle.writeframes(np.full((int(seconds * rate), 2), level, dtype='<i2').tobytes())
     return path
+
+
+class FakeDecoder(QtCore.QObject):
+    """Stands in for QAudioDecoder with 48 kHz stereo WAV files, so tests run where QtMultimedia cannot be loaded.
+
+    Like the real one it reports a bad file from inside ``start()``, delivers sound in pieces, and works only once.
+    """
+
+    bufferReady = QtCore.Signal()
+    finished = QtCore.Signal()
+    error_signal = QtCore.Signal(int)
+    Error = enum.Enum('Error', ['NoError', 'FormatError'])
+
+    def __init__(self):
+        super().__init__()
+        self._pieces, self._error, self._path = [], self.Error.NoError, ''
+        self.error = _CallableSignal(self.error_signal, lambda: self._error)
+        self._timer = QtCore.QTimer(self)
+        self._timer.timeout.connect(self._step)
+
+    def setAudioFormat(self, _format):
+        pass
+
+    def setSource(self, url):
+        self._path = url.toLocalFile()
+
+    def errorString(self):
+        return 'Could not open file'
+
+    def start(self):
+        try:
+            with wave.open(self._path) as handle:
+                data = handle.readframes(handle.getnframes())
+        except (wave.Error, EOFError):
+            self._error = self.Error.FormatError
+            self.error_signal.emit(1)
+            return
+        self._waiting = [data[at:at + 40000] for at in range(0, len(data), 40000)]
+        self._timer.start(0)
+
+    def stop(self):
+        self._timer.stop()
+
+    def bufferAvailable(self):
+        return bool(self._pieces)
+
+    def read(self):
+        piece = self._pieces.pop(0)
+        return SimpleNamespace(constData=lambda: memoryview(piece))
+
+    def _step(self):
+        if self._waiting:
+            self._pieces.append(self._waiting.pop(0))
+            self.bufferReady.emit()
+        else:
+            self._timer.stop()
+            self.finished.emit()
+
+
+class _CallableSignal:
+    """QAudioDecoder.error is both a signal and a method."""
+
+    def __init__(self, signal, call):
+        self._call, self.connect = call, signal.connect
+
+    def __call__(self):
+        return self._call()
+
+
+def fake_multimedia(**changes):
+    """A stand-in for the QtMultimedia module."""
+    audio = type('QAudioFormat', (), {'SampleFormat': SimpleNamespace(Int16=1), 'setSampleRate': lambda *_: None,
+                                      'setChannelCount': lambda *_: None, 'setSampleFormat': lambda *_: None})
+    return SimpleNamespace(**{'QAudioDecoder': FakeDecoder, 'QAudioFormat': audio, **changes})

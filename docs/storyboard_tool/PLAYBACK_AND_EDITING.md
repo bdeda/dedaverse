@@ -47,7 +47,8 @@ Retiming a shot marks its blockout and takes as out of date ([SKETCHING.md](SKET
   checkbox above the timeline turns this off.
 - WAV, MP3, FLAC, OGG, M4A, AAC and AIFF, as far as Qt can decode them. Everything is mixed to 48 kHz stereo. Levels run
   from -60 to +12 dB, and a mix that is too loud is clipped.
-- With no audio device the cut plays silently and the status bar says so.
+- With no audio device the cut plays silently and the status bar says so. The same happens where QtMultimedia cannot
+  be loaded, for example on Linux without `libva`; everything except sound and video clips still works.
 
 ## Limits
 

@@ -28,10 +28,10 @@ from deda.plugins import storyboard
 from deda.plugins.storyboard import (AudioClip, PlateSketch, SketchHistory, SketchLayer, SketchStroke, add_layer, load_cut,
                                      new_sketch, plate_sketch_path, record_inputs, save_new_version)
 from deda.plugins.storyboard import __main__ as main_module
-from deda.plugins.storyboard import _render, _tool_window
+from deda.plugins.storyboard import _render, _sound_library, _tool_window
 from deda.plugins.storyboard._sketch_canvas import TOOL_ERASER, TOOL_MOVE, SketchCanvas
 from deda.plugins.storyboard._tool_window import StoryboardWindow, describe_out_of_date
-from storyboard_helpers import make_cut, make_take, make_wav
+from storyboard_helpers import fake_multimedia, make_cut, make_take, make_wav
 
 LEFT = QtCore.Qt.MouseButton.LeftButton
 BUTTONS = QtWidgets.QMessageBox.StandardButton
@@ -582,6 +582,24 @@ class TestPlaying:
 
 
 class TestSound:
+    @pytest.fixture(autouse=True)
+    def multimedia(self):
+        with patch.object(_sound_library, 'load_multimedia', return_value=fake_multimedia()):
+            yield
+
+    def test_the_window_works_without_sound_support(self, window, project, tmp_path):
+        make_wav(project.root / 'Audio' / 'a.wav')
+        cut = window._cut.copy()
+        cut.audio = [AudioClip('a', 'Audio/a.wav', 0, 24)]
+        with patch.object(_sound_library, 'load_multimedia', return_value=None):
+            assert window.open_cut(save_new_version(cut, project.path.parent))
+            assert 'not supported on this computer' in window.statusBar().currentMessage()
+            window.show_frame(5)
+            assert window.view.picture is not None
+            with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+                self.add(window, make_wav(tmp_path / 'b.wav'))
+            assert warning.called and len(window._cut.audio) == 1
+
     def settle(self, qapp, done):
         loop = QtCore.QEventLoop()
         timer = QtCore.QTimer()

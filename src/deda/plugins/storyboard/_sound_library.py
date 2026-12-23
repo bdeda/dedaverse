@@ -20,12 +20,17 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
-from PySide6 import QtCore, QtMultimedia
+from PySide6 import QtCore
 
 from ._audio import CHANNELS, SAMPLE_RATE, envelope
+from ._multimedia import audio_format, load_multimedia
 from ._store import resolve_media_path
+
+if TYPE_CHECKING:
+    from PySide6 import QtMultimedia
 
 __all__ = ['SoundLibrary']
 
@@ -81,6 +86,8 @@ class SoundLibrary(QtCore.QObject):
             problem = '' if resolve_media_path(self._root, file).is_file() else 'the file is missing'
         except ValueError as err:
             problem = str(err)
+        if not problem and load_multimedia() is None:
+            problem = 'sound is not supported on this computer (QtMultimedia cannot be loaded)'
         if problem:
             self._fail(file, problem)
             return
@@ -94,7 +101,7 @@ class SoundLibrary(QtCore.QObject):
 
     def _on_error(self) -> None:
         # Being queued, this can arrive after the library moved on to a decoder that has no error.
-        if self._decoder is not None and self._decoder.error() != QtMultimedia.QAudioDecoder.Error.NoError:
+        if self._decoder is not None and self._decoder.error() != self._decoder.Error.NoError:
             file, problem = self._current, self._decoder.errorString() or 'it cannot be decoded'
             self._release()
             self._fail(file, problem)
@@ -129,12 +136,9 @@ class SoundLibrary(QtCore.QObject):
         if self._decoder is not None or not self._queue:
             return
         self._current = self._queue.pop(0)
-        wanted = QtMultimedia.QAudioFormat()
-        wanted.setSampleRate(SAMPLE_RATE)
-        wanted.setChannelCount(CHANNELS)
-        wanted.setSampleFormat(QtMultimedia.QAudioFormat.SampleFormat.Int16)
-        self._decoder = QtMultimedia.QAudioDecoder()
-        self._decoder.setAudioFormat(wanted)
+        multimedia = load_multimedia()
+        self._decoder = multimedia.QAudioDecoder()
+        self._decoder.setAudioFormat(audio_format(multimedia, SAMPLE_RATE, CHANNELS))
         self._decoder.setSource(QtCore.QUrl.fromLocalFile(str(resolve_media_path(self._root, self._current))))
         self._decoder.bufferReady.connect(self._read)
         self._decoder.finished.connect(self._on_finished)
