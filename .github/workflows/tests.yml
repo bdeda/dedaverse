@@ -34,6 +34,7 @@ jobs:
                       libegl1 \
                       libgl1 \
                       libglx-mesa0 \
+                      libva-drm2 \
                       libxkbcommon-x11-0 \
                       libxcb-xinerama0 \
                       libxcb-cursor0 \
