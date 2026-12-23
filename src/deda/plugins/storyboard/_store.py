@@ -42,7 +42,7 @@ __all__ = ['ELEMENT_FOLDERS', 'content_dir', 'cut_from_json', 'cut_to_json', 'la
 log = logging.getLogger(__name__)
 
 #: Element folders inside a shot or sequence content directory used by this tool.
-ELEMENT_FOLDERS = ('boards', 'previz', 'final', 'edit', 'review')
+ELEMENT_FOLDERS = ('boards', 'previz', 'final', 'edit', 'review', 'audio')
 
 _NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]*$')
 _PRIM_NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')

@@ -88,6 +88,13 @@ src/deda/plugins/storyboard/
 ├── _timeline.py             frame math: ranges, ripple, trims, transitions → render list for a frame
 ├── _script.py               Fountain / plain-text parser → Script
 ├── _store.py                load/save cut JSON, versioning, writes shots into the project
+├── _audio.py                scratch sound: clip edits, mixing, waveforms
+├── _timeline_edit.py        what the timeline shows and what dragging does
+├── _playback.py             clock and sound output
+├── _sound_library.py        decodes sound files
+├── _player_view.py          collects and paints a frame of the cut
+├── _timeline_view.py        timeline widget
+├── _edit_panel.py           edits the selected shot or sound by value
 ├── _sketch.py               layered sketch over a plate, with undo
 ├── _revisions.py            new plate versions; which takes are out of date and why
 ├── _render.py               paints and flattens sketches (Qt images, no widgets)
@@ -310,7 +317,7 @@ Each phase ships working, tested software and ends with your review.
 |-------|-------|-------|
 | **0. Review** | This plan and the UI concepts. Decide the open questions in §8. | n/a |
 | **1. Core model + timeline math** (**done**, see [CUT_FORMAT.md](CUT_FORMAT.md)) | `_model`, `_timeline`, `_store`, `_script`. Cut JSON read/write, frame math, transition layers, edit operations, undo history, Fountain parser. No UI, no plugin registration yet. | Pure unit tests, 100% line coverage of these modules. |
-| **2. Storyboard UI + playback** (**started**: plugin, window, sketch layers, plate versions, out-of-date tracking; see [SKETCHING.md](SKETCHING.md)) | Still to do: player, timeline lanes, plate strip, retiming and transitions in the UI, importing plates. No agents yet. | Offscreen Qt widget tests; model logic stays in phase 1. |
+| **2. Storyboard UI + playback** (**mostly done**: [SKETCHING.md](SKETCHING.md), [PLAYBACK_AND_EDITING.md](PLAYBACK_AND_EDITING.md)) | Still to do: creating a cut from a script, importing plates, the script pane, camera moves in the UI. No agents yet. | Offscreen Qt widget tests; model logic stays in phase 1. |
 | **3. Agents for the storyboard** | Provider interfaces, fake providers, ComfyUI client and image workflows, breakdown agent, plate generation/editing, proposals, ledger writes, time/cost gates. One LLM backend. | Fake providers; no network; golden JSON for agent tool calls. |
 | **4. References** | Asset→pack resolver, role tagging, pinning, UI panel. | Temp project trees via `tmp_path`. |
 | **5. Blockout** | ShotPlan schema, USD builder, clay playblast, critique loop, blockout lane and mode. | Build USD in temp dirs and read it back; fake renderer; real render marked `slow`. |
