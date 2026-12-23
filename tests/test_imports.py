@@ -144,10 +144,16 @@ def _import_deda_plugins() -> None:
     import deda.plugins.plugin_manager  # noqa: F401
     import deda.plugins.project_manager  # noqa: F401
     import deda.plugins.storyboard  # noqa: F401
+    import deda.plugins.storyboard.__main__  # noqa: F401
     import deda.plugins.storyboard._model  # noqa: F401
+    import deda.plugins.storyboard._render  # noqa: F401
+    import deda.plugins.storyboard._revisions  # noqa: F401
     import deda.plugins.storyboard._script  # noqa: F401
+    import deda.plugins.storyboard._sketch  # noqa: F401
+    import deda.plugins.storyboard._sketch_canvas  # noqa: F401
     import deda.plugins.storyboard._store  # noqa: F401
     import deda.plugins.storyboard._timeline  # noqa: F401
+    import deda.plugins.storyboard._tool_window  # noqa: F401
     import deda.plugins.substance  # noqa: F401
     import deda.plugins.zbrush  # noqa: F401
 

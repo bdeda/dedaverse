@@ -56,6 +56,12 @@ Abbreviated example (each shot also has `description`, `stage_active`, `takes`, 
   boards (a playing plate). A named stage falls back downward only.
 - Split and merge refuse shots that have a blockout or takes, so generated work is never dropped silently.
 
+## Takes and what they were made from
+
+A take has two optional fields besides `inputs`: `shot_frames` (the shot's length when it was made) and `kept` (changes
+a person accepted without rebuilding). Files without them still load, so `schema` stays `1`. The rules are in
+[SKETCHING.md](SKETCHING.md#out-of-date-work).
+
 ## Script parsing
 
 `parse_script` reads Fountain or plain text. Scenes get ids `S01`, `S02` ... and lines `S01-L001` ... The digest of the

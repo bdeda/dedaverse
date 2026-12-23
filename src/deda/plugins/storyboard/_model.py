@@ -442,6 +442,8 @@ class StageTake:
         inputs: Files that went in (plates, guide passes, reference files with versions).
         gpu_seconds: Measured GPU time.
         cost_usd: Money spent (hosted providers only).
+        shot_frames: Length of the shot when this was made, or ``None`` if unknown.
+        kept: Changes a person has seen and accepted without rebuilding (see ``keep_take``).
     """
 
     id: str
@@ -456,11 +458,15 @@ class StageTake:
     inputs: list[str] = field(default_factory=list)
     gpu_seconds: float = 0.0
     cost_usd: float = 0.0
+    shot_frames: int | None = None
+    kept: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         _check_choice('StageTake.stage', self.stage, (STAGE_BLOCKOUT, STAGE_FINAL))
         _check_int('StageTake.version', self.version, 1)
         _check_choice('StageTake.status', self.status, TAKE_STATUSES)
+        if self.shot_frames is not None:
+            _check_int('StageTake.shot_frames', self.shot_frames, 1)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'StageTake':
@@ -469,14 +475,15 @@ class StageTake:
                    version=data.get('version', 1), status=data.get('status', 'candidate'),
                    provider=data.get('provider', ''), template=data.get('template', ''), seed=data.get('seed'),
                    recipe=dict(data.get('recipe', {})), inputs=list(data.get('inputs', [])),
-                   gpu_seconds=float(data.get('gpu_seconds', 0.0)), cost_usd=float(data.get('cost_usd', 0.0)))
+                   gpu_seconds=float(data.get('gpu_seconds', 0.0)), cost_usd=float(data.get('cost_usd', 0.0)),
+                   shot_frames=data.get('shot_frames'), kept=list(data.get('kept', [])))
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible dict."""
         return {'id': self.id, 'stage': self.stage, 'file': self.file, 'version': self.version,
                 'status': self.status, 'provider': self.provider, 'template': self.template, 'seed': self.seed,
                 'recipe': dict(self.recipe), 'inputs': list(self.inputs), 'gpu_seconds': self.gpu_seconds,
-                'cost_usd': self.cost_usd}
+                'cost_usd': self.cost_usd, 'shot_frames': self.shot_frames, 'kept': list(self.kept)}
 
 
 @dataclass

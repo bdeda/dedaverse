@@ -1,6 +1,7 @@
 # Storyboard Studio: Script to Final Video (Plan)
 
-Status: **proposal for review.** No code has been written. Working name: *Storyboard Studio*
+Status: **proposal for review.** Phase 1 is done, and part of phase 2 (sketching and plate versions, see
+[SKETCHING.md](SKETCHING.md)) works as a tool. Working name: *Storyboard Studio*
 (plugin `deda.plugins.storyboard`, a `Tool` plugin).
 
 UI concepts: [UI_CONCEPTS.md](UI_CONCEPTS.md) (and the interactive boards published with this plan).
@@ -87,6 +88,11 @@ src/deda/plugins/storyboard/
 ├── _timeline.py             frame math: ranges, ripple, trims, transitions → render list for a frame
 ├── _script.py               Fountain / plain-text parser → Script
 ├── _store.py                load/save cut JSON, versioning, writes shots into the project
+├── _sketch.py               layered sketch over a plate, with undo
+├── _revisions.py            new plate versions; which takes are out of date and why
+├── _render.py               paints and flattens sketches (Qt images, no widgets)
+├── _sketch_canvas.py        drawing surface widget
+├── _tool_window.py          the window
 ├── _agents/                 AgentRunner interface, tools exposed to agents, proposal objects
 ├── _providers/              LlmProvider, ImageProvider, VideoProvider (ComfyUI first, fakes for tests)
 ├── _blockout/               shot plan → USD scene → clay playblast
@@ -304,7 +310,7 @@ Each phase ships working, tested software and ends with your review.
 |-------|-------|-------|
 | **0. Review** | This plan and the UI concepts. Decide the open questions in §8. | n/a |
 | **1. Core model + timeline math** (**done**, see [CUT_FORMAT.md](CUT_FORMAT.md)) | `_model`, `_timeline`, `_store`, `_script`. Cut JSON read/write, frame math, transition layers, edit operations, undo history, Fountain parser. No UI, no plugin registration yet. | Pure unit tests, 100% line coverage of these modules. |
-| **2. Storyboard UI + playback** | Plugin, window, viewer, timeline lanes, plate strip, retiming, transitions, undo. Import existing plates. No agents yet. | Offscreen Qt widget tests; model logic stays in phase 1. |
+| **2. Storyboard UI + playback** (**started**: plugin, window, sketch layers, plate versions, out-of-date tracking; see [SKETCHING.md](SKETCHING.md)) | Still to do: player, timeline lanes, plate strip, retiming and transitions in the UI, importing plates. No agents yet. | Offscreen Qt widget tests; model logic stays in phase 1. |
 | **3. Agents for the storyboard** | Provider interfaces, fake providers, ComfyUI client and image workflows, breakdown agent, plate generation/editing, proposals, ledger writes, time/cost gates. One LLM backend. | Fake providers; no network; golden JSON for agent tool calls. |
 | **4. References** | Asset→pack resolver, role tagging, pinning, UI panel. | Temp project trees via `tmp_path`. |
 | **5. Blockout** | ShotPlan schema, USD builder, clay playblast, critique loop, blockout lane and mode. | Build USD in temp dirs and read it back; fake renderer; real render marked `slow`. |

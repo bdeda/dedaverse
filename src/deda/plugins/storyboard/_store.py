@@ -36,7 +36,7 @@ from pathlib import Path
 from ._model import Cut, CutFormatError
 
 __all__ = ['ELEMENT_FOLDERS', 'content_dir', 'cut_from_json', 'cut_to_json', 'latest_version', 'list_versions',
-           'load_cut', 'relative_media_path', 'resolve_media_path', 'save_cut', 'save_new_version',
+           'load_cut', 'locate_cut', 'relative_media_path', 'resolve_media_path', 'save_cut', 'save_new_version',
            'shot_prim_path', 'versioned_name']
 
 log = logging.getLogger(__name__)
@@ -118,6 +118,31 @@ def load_cut(path: str | Path) -> Cut:
         CutFormatError: If the file is not a valid cut.
     """
     return cut_from_json(Path(path).read_text(encoding='utf-8'))
+
+
+def locate_cut(path: str | Path, project_root: str | Path | None = None) -> tuple[Path, str]:
+    """Return the project root and the sequence prim path for a cut file in its ``edit`` folder.
+
+    Args:
+        path: ``{project_root}/Sequences/SQ010/edit/<file>.json``.
+        project_root: The root, if known. Otherwise it is the folder that holds ``Sequences``.
+
+    Raises:
+        ValueError: If the file is not in a sequence's ``edit`` folder inside the project.
+    """
+    cut_path = Path(path).resolve()
+    folder = cut_path.parent
+    if folder.name != 'edit':
+        raise ValueError(f'{cut_path.name} is not in a sequence\'s "edit" folder.')
+    if project_root is None:
+        root = next((parent.parent for parent in folder.parents if parent.name == 'Sequences'), None)
+        if root is None:
+            raise ValueError(f'No "Sequences" folder above {cut_path}.')
+    else:
+        root = Path(project_root).resolve()
+    prim_path = '/' + relative_media_path(root, folder.parent)
+    _prim_segments(prim_path)
+    return root, prim_path
 
 
 def relative_media_path(project_root: str | Path, file: str | Path) -> str:
