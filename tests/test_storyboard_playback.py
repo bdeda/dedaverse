@@ -16,21 +16,24 @@
 #
 # ###################################################################################
 """Tests for playing a cut: the clock, the sound sent to the device, decoding, and the picture."""
+import sys
+import types
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import PySide6
 import pytest
-from PySide6 import QtCore, QtGui, QtMultimedia
+from PySide6 import QtCore, QtGui
 
 from deda.core.viewer import _media
 from deda.plugins.storyboard import SAMPLE_RATE, AudioClip, CameraMove, Transition, mix_audio
-from deda.plugins.storyboard import _playback, _player_view
+from deda.plugins.storyboard import _multimedia, _playback, _player_view, _sound_library
 from deda.plugins.storyboard._playback import Player, PlayRange
 from deda.plugins.storyboard._player_view import (ClipReader, FramePicture, PictureLayer, PlayerView, collect_frame,
                                                   paint_frame)
 from deda.plugins.storyboard._sound_library import SoundLibrary
-from storyboard_helpers import dissolve, make_cut, make_take, make_wav
+from storyboard_helpers import FakeDecoder, dissolve, fake_multimedia, make_cut, make_take, make_wav
 
 FULL = (0.0, 0.0, 1.0, 1.0)
 RED, BLUE, BLACK = (QtGui.QColor(name) for name in ('#ff0000', '#0000ff', '#000000'))
@@ -155,14 +158,30 @@ class TestPlayer:
         assert not rig.said
 
     def test_open_audio_sink(self, qapp):
-        device = SimpleNamespace(isNull=lambda: False, isFormatSupported=lambda _format: True)
-        with (patch.object(_playback.QtMultimedia.QMediaDevices, 'defaultAudioOutput', return_value=device),
-              patch.object(_playback.QtMultimedia, 'QAudioSink') as sink):
-            assert _playback.open_audio_sink() is sink.return_value
-        sink.return_value.setBufferSize.assert_called_once_with(48000)
-        with patch.object(_playback.QtMultimedia.QMediaDevices, 'defaultAudioOutput',
-                          return_value=QtMultimedia.QAudioDevice()):
+        def opened(null=False, supported=True):
+            sinks = []
+            device = SimpleNamespace(isNull=lambda: null, isFormatSupported=lambda _format: supported)
+            module = fake_multimedia(
+                QMediaDevices=SimpleNamespace(defaultAudioOutput=lambda: device),
+                QAudioSink=lambda *_args: sinks.append(SimpleNamespace(setBufferSize=sinks.append)) or sinks[0])
+            with patch.object(_playback, 'load_multimedia', return_value=module):
+                return _playback.open_audio_sink(), sinks
+        sink, seen = opened()
+        assert sink is seen[0] and seen[1] == 48000
+        assert opened(null=True)[0] is None and opened(supported=False)[0] is None
+        with patch.object(_playback, 'load_multimedia', return_value=None):
             assert _playback.open_audio_sink() is None
+
+
+class TestMultimedia:
+    def test_missing_system_libraries_are_not_fatal(self, monkeypatch):
+        module = types.ModuleType('PySide6.QtMultimedia')
+        monkeypatch.setitem(sys.modules, 'PySide6.QtMultimedia', module)
+        monkeypatch.setattr(PySide6, 'QtMultimedia', module, raising=False)
+        assert _multimedia.load_multimedia() is module
+        monkeypatch.setitem(sys.modules, 'PySide6.QtMultimedia', None)
+        monkeypatch.delattr(PySide6, 'QtMultimedia')
+        assert _multimedia.load_multimedia() is None
 
 
 class TestSoundLibrary:
@@ -181,6 +200,17 @@ class TestSoundLibrary:
         timer.stop()
         return dict(done)
 
+    @pytest.fixture(autouse=True, params=['fake', 'real'])
+    def multimedia(self, request):
+        """Run every test with a stand-in, and again with Qt's own decoder where it can be loaded."""
+        if request.param == 'fake':
+            with patch.object(_sound_library, 'load_multimedia', return_value=fake_multimedia()):
+                yield request.param
+        elif _multimedia.load_multimedia() is None:
+            pytest.skip('QtMultimedia cannot be loaded here')
+        else:
+            yield request.param
+
     @pytest.fixture
     def library(self, qapp, tmp_path):
         library = SoundLibrary()
@@ -188,9 +218,14 @@ class TestSoundLibrary:
         yield library
         library.close()
 
-    def test_decodes_and_resamples(self, library, tmp_path):
+    def test_says_so_when_sound_is_not_supported(self, library, tmp_path):
+        make_wav(tmp_path / 'a.wav')
+        with patch.object(_sound_library, 'load_multimedia', return_value=None):
+            assert 'not supported on this computer' in self.wait(library, 'a.wav')['a.wav']
+
+    def test_decodes_and_resamples(self, library, tmp_path, multimedia):
         make_wav(tmp_path / 'a.wav', 0.5)
-        make_wav(tmp_path / 'b.wav', 0.5, rate=24000)
+        make_wav(tmp_path / 'b.wav', 0.5, rate=24000 if multimedia == 'real' else 48000)
         assert self.wait(library, 'a.wav', 'b.wav', 'b.wav') == {'a.wav': '', 'b.wav': ''}
         assert library.sounds['a.wav'].shape == (24000, 2) and (library.sounds['a.wav'] == 8000).all()
         assert abs(len(library.sounds['b.wav']) - 24000) < 100
@@ -206,7 +241,7 @@ class TestSoundLibrary:
         assert 'missing' in done['none.wav'] and 'inside the project' in done['../x.wav']
         assert done['text.wav'] and done['empty.wav'] and done['a.wav'] == ''
         library._on_error()
-        library._current, library._decoder = 'quiet.wav', QtMultimedia.QAudioDecoder()
+        library._current, library._decoder = 'quiet.wav', FakeDecoder()
         library._on_error()
         assert library._current == 'quiet.wav'
         library._on_finished()
