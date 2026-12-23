@@ -21,7 +21,7 @@ import json
 import pytest
 
 from deda.plugins.storyboard import (AudioClip, Cut, CutFormatError, content_dir, cut_from_json, cut_to_json,
-                                     latest_version, list_versions, load_cut, relative_media_path,
+                                     latest_version, list_versions, load_cut, locate_cut, relative_media_path,
                                      resolve_media_path, save_cut, save_new_version, shot_prim_path, versioned_name)
 from storyboard_helpers import dissolve, make_cut, make_take
 
@@ -153,3 +153,18 @@ class TestFiles:
         path = save_new_version(make_cut((10,)), tmp_path)
         data = json.loads(path.read_text(encoding='utf-8'))
         assert data['schema'] == 1 and data['sequence'] == 'SQ010' and Cut.from_dict(data).version == 1
+
+
+class TestLocateCut:
+    def test_finds_the_root_and_the_sequence(self, tmp_path):
+        path = tmp_path / 'Sequences' / 'ACT1' / 'SQ010' / 'edit' / 'SQ010_edit_cut_v001.json'
+        assert locate_cut(path) == (tmp_path.resolve(), '/Sequences/ACT1/SQ010')
+        assert locate_cut(path, tmp_path) == (tmp_path.resolve(), '/Sequences/ACT1/SQ010')
+
+    def test_rejects_files_that_are_not_in_a_sequence(self, tmp_path):
+        with pytest.raises(ValueError):
+            locate_cut(tmp_path / 'Sequences' / 'SQ010' / 'cut.json')
+        with pytest.raises(ValueError):
+            locate_cut(tmp_path / 'SQ010' / 'edit' / 'cut.json')
+        with pytest.raises(ValueError):
+            locate_cut(tmp_path / 'Sequences' / 'SQ010' / 'edit' / 'cut.json', tmp_path / 'other')
