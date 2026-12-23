@@ -7,7 +7,8 @@ Implemented in `src/deda/plugins/storyboard/`. Tests: `tests/test_storyboard_{sk
 - In Dedaverse: add a service named `storyboard` to the project and double-click its tile.
 - On its own: `python -m deda.plugins.storyboard [path/to/SQ010_edit_cut_v001.json]`.
 
-The cut must be in its sequence's `edit` folder. The window does not create cuts or play them yet.
+The cut must be in its sequence's `edit` folder. The window does not create cuts yet. Playing and editing them is in
+[PLAYBACK_AND_EDITING.md](PLAYBACK_AND_EDITING.md).
 
 ## Drawing
 
@@ -15,7 +16,7 @@ The cut must be in its sequence's `edit` folder. The window does not create cuts
   faded, moved, resized, reordered and deleted.
 - `B` brush, `E` eraser, `V` move, `F` hides the side panels. Pen pressure changes the line width.
 - The eraser clears only the selected layer.
-- Undo and redo cover every stroke and layer change, 100 steps per plate. A slider drag is one step. Sketches in
+- While a plate is showing, undo and redo cover every stroke and layer change, 100 steps per plate. A slider drag is one step. Sketches in
   progress are kept while you change plates, but only in memory: closing the window asks first.
 - An image from outside the project is copied to the shot's `boards` folder as `<shot>_boards_ref-<name>_v###`.
 

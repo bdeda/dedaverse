@@ -16,6 +16,10 @@
 #
 # ###################################################################################
 """Builders shared by the storyboard tests."""
+import wave
+
+import numpy as np
+
 from deda.plugins.storyboard import Cut, Plate, ShotSpec, StageTake, Transition
 
 
@@ -38,3 +42,14 @@ def make_take(take_id='t1', stage='final', status='candidate', **kwargs) -> Stag
 
 def dissolve(frames: int) -> Transition:
     return Transition(kind='dissolve', frames=frames)
+
+
+def make_wav(path, seconds=1.0, level=8000, rate=48000):
+    """Write a stereo WAV of constant level, so a mix can be checked by value."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), 'wb') as handle:
+        handle.setnchannels(2)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(np.full((int(seconds * rate), 2), level, dtype='<i2').tobytes())
+    return path
