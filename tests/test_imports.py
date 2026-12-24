@@ -30,52 +30,21 @@ def _import_deda_and_dedaverse() -> None:
     import deda  # noqa: F401
     import dedaverse  # noqa: F401
     import deda.log  # noqa: F401
-    import deda.ai  # noqa: F401
-    try:
-        import deda.ai._neural_network  # noqa: F401
-    except ModuleNotFoundError:
-        pass
     import dedaverse.__main__  # noqa: F401
 
 
 def _import_deda_core() -> None:
-    """deda.core and subpackages (finder, launcher, types, ai, viewer)."""
+    """deda.core and subpackages (finder, types, ai, viewer)."""
     import deda.core  # noqa: F401
     import deda.core._app_launcher  # noqa: F401
-    try:
-        import deda.core._amazon_photos  # noqa: F401
-    except ModuleNotFoundError:
-        pass
     import deda.core._check_for_updates  # noqa: F401
     import deda.core._config  # noqa: F401
-    try:
-        import deda.core._photos  # noqa: F401
-    except ModuleNotFoundError:
-        pass
     import deda.core._plugin  # noqa: F401
     import deda.core._preferences  # noqa: F401
     import deda.core._types  # noqa: F401
     import deda.core.finder  # noqa: F401
-    import deda.core.finder._adobe  # noqa: F401
     import deda.core.finder._blender  # noqa: F401
-    import deda.core.finder._houdini  # noqa: F401
-    import deda.core.finder._maya  # noqa: F401
-    import deda.core.finder._substance  # noqa: F401
-    import deda.core.finder._unreal  # noqa: F401
-    import deda.core.launcher  # noqa: F401
-    import deda.core.launcher._adobe  # noqa: F401
-    import deda.core.launcher._houdini  # noqa: F401
-    import deda.core.launcher._maya  # noqa: F401
-    import deda.core.launcher._substance  # noqa: F401
     import deda.core.ai  # noqa: F401
-    try:
-        import deda.core.ai._model1  # noqa: F401
-    except ModuleNotFoundError:
-        pass
-    try:
-        import deda.core.ai._usd_training  # noqa: F401
-    except ModuleNotFoundError:
-        pass
     import deda.core.ai.uv_seams  # noqa: F401
     import deda.core.ai.uv_seams.__main__  # noqa: F401
     import deda.core.ai.uv_seams._data  # noqa: F401
@@ -115,14 +84,6 @@ def _import_deda_core() -> None:
         pass
 
 
-def _import_deda_model_dcc() -> None:
-    """deda.model and deda.dcc."""
-    import deda.model  # noqa: F401
-    import deda.model._types  # noqa: F401
-    import deda.dcc  # noqa: F401
-    import deda.dcc._eventfilter  # noqa: F401
-
-
 def _import_deda_plugins() -> None:
     """deda.plugins (no network; optional plugins may be skipped)."""
     import deda.plugins.application_manager  # noqa: F401
@@ -152,26 +113,19 @@ def _import_deda_app() -> None:
     import deda.app  # noqa: F401
     import deda.app.__main__  # noqa: F401
     import deda.app._app  # noqa: F401
-    import deda.app._asset_browser  # noqa: F401
-    import deda.app._asset_info  # noqa: F401
     import deda.app._buttons  # noqa: F401
     import deda.app._dialogs  # noqa: F401
-    import deda.app._eventfilter  # noqa: F401
-    import deda.app._graphics_view  # noqa: F401
     import deda.app._main_window  # noqa: F401
     import deda.app._panel  # noqa: F401
     import deda.app._preferences  # noqa: F401
     import deda.app._project_settings  # noqa: F401
     import deda.app._taskbar_icon  # noqa: F401
-    import deda.app.task  # noqa: F401
-    import deda.app.task._task  # noqa: F401
 
 
 def test_imports() -> None:
     """Run all import checks (no network)."""
     _import_deda_and_dedaverse()
     _import_deda_core()
-    _import_deda_model_dcc()
     _import_deda_plugins()
     _import_deda_app()
 
@@ -184,9 +138,6 @@ class TestImports(unittest.TestCase):
 
     def test_import_deda_core(self) -> None:
         _import_deda_core()
-
-    def test_import_deda_model_dcc(self) -> None:
-        _import_deda_model_dcc()
 
     def test_import_deda_plugins(self) -> None:
         _import_deda_plugins()

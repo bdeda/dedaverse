@@ -446,20 +446,7 @@ class MainWindow(QtWidgets.QMainWindow):
         #vbox.addWidget(AssetPanel(parent=self))
         #vbox.addWidget(AppPanel(parent=self))
         #vbox.addWidget(TaskPanel(parent=self))
-        
-        #splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        #vbox.addWidget(splitter)
-        
-        #self._asset_browser = AssetBrowserWidget(parent=self)
-        #self._asset_info = AssetInfoWidget(parent=self)
-        #self._tabs = QtWidgets.QTabWidget(parent=self)
-        #splitter.addWidget(self._tabs)
-        #self._tabs.addTab(self._asset_browser, 'Library')
-        #self._tabs.addTab(self._asset_info, 'Info')
-        
-        #self._usd_view = UsdViewWidget(parent=self)
-        #splitter.addWidget(self._usd_view)     
-        
+
     def _load_config(self):
         """Load the user settings from the local machine, or from the env configured user settings location."""
         # This layered config is how we store teh user projects as well as shared projects with other people.
