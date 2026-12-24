@@ -45,7 +45,7 @@ from ._config import (
 from ._prompts import compose_prompt, load_template
 from ._runner import CopilotRunner, RunnerResult
 from ._server import OperationServer, start_server
-from ._tasks import Task, TaskStatus, discover_tasks, is_ready_to_run
+from ._tasks import Task, TaskStatus, discover_tasks, is_ready_to_run, set_task_status
 
 __all__ = [
     'COPILOT_ALLOW_ALL_TOOLS',
@@ -69,5 +69,6 @@ __all__ = [
     'load_env',
     'load_template',
     'reload_config',
+    'set_task_status',
     'start_server',
 ]

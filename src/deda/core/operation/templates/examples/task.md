@@ -32,7 +32,9 @@ filename in the body if the prompt should read them.
 - `status` — one of `Open`, `In-Progress`, `Blocked`, `Ready-for-Review`,
   `Closed`, `Resolved`. Case- and separator-insensitive (`open`, `ready
   for review`, `ready_for_review` all parse). Defaults to `Open`. Only
-  `Open` tasks are dispatched; edit the file to change state.
+  `Open` tasks are dispatched. The server sets `In-Progress` before a run,
+  then `Ready-for-Review`, or `Blocked` if it failed. Set `Open` to run the
+  task again.
 - Any other `key: value` pairs are preserved on `Task.metadata` for
   readiness policies (priority, due date, dependencies, etc.) — schema
   is intentionally open while the policy layer is still a stub.

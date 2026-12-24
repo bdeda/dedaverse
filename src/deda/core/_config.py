@@ -43,7 +43,11 @@ __all__ = [
 import os
 import json
 import logging
+import shutil
+import tempfile
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from dataclasses import dataclass, field
 from dataclasses_json import dataclass_json
@@ -223,8 +227,7 @@ class SiteConfig:
         except OSError:
             pass
         # TODO: check if we can write to the file
-        with open(site_config_file, 'w') as f:
-            json.dump(self.to_dict(), f, sort_keys=True, indent=4)
+        _write_json(site_config_file, self.to_dict())
 
 
 @dataclass_json
@@ -354,9 +357,7 @@ class ProjectConfig:
             if 'already exists' not in str(err):
                 log.error(err)
         # TODO: check if we can write to the file (ie, p4 managed file, or system permissions)
-        with open(self.cfg_path, 'w') as f:
-            #f.write(self.to_json())    
-            json.dump(self.to_dict(), f, sort_keys=True, indent=4)
+        _write_json(self.cfg_path, self.to_dict())
     
     
 @dataclass_json
@@ -399,14 +400,22 @@ class UserConfig:
     def load(cls) -> 'UserConfig':
         """Load user config from ~/.dedaverse/user.cfg.
 
+        A file that cannot be understood is renamed to ``user.cfg.damaged-<time>``, so that Dedaverse starts and
+        the next save does not replace it.
+
         Returns:
-            UserConfig. Creates empty config if file does not exist.
+            UserConfig. Creates empty config if file does not exist or is damaged.
         """
         user_config_path = Path.home() / '.dedaverse' / 'user.cfg'
         if user_config_path.is_file():
             with open(user_config_path, 'r') as f:
                 data = f.read()
-            return cls.from_json(data)            
+            try:
+                return cls.from_json(data)
+            except (AttributeError, KeyError, TypeError, ValueError) as err:
+                kept = user_config_path.with_name(f'user.cfg.damaged-{datetime.now():%Y%m%d-%H%M%S-%f}')
+                user_config_path.rename(kept)
+                log.error(f'The user config is damaged and was renamed to {kept}. Starting with an empty one: {err!r}')
         return cls()
     
     def add_project(self, project: ProjectConfig) -> None:
@@ -454,19 +463,17 @@ class UserConfig:
             user_config_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
-        with open(user_config_path, 'w') as f:
-            #f.write(self.to_json())
-            data = self.to_dict()
-            proj_map = dict()
-            for name, project in data['projects'].items():
-                if isinstance(project, str):
-                    proj_map[name] = project
-                elif isinstance(project, ProjectConfig):
-                    proj_map[name] = project.rootdir
-                else:
-                    proj_map[name] = project['rootdir']
-            data['projects'] = proj_map
-            json.dump(data, f, sort_keys=True, indent=4)
+        data = self.to_dict()
+        proj_map = dict()
+        for name, project in data['projects'].items():
+            if isinstance(project, str):
+                proj_map[name] = project
+            elif isinstance(project, ProjectConfig):
+                proj_map[name] = project.rootdir
+            else:
+                proj_map[name] = project['rootdir']
+        data['projects'] = proj_map
+        _write_json(user_config_path, data)
     
 
 class LayeredConfig:
@@ -681,4 +688,43 @@ class LayeredConfig:
         self._user_config.save()
         if self._site_config:
             self._site_config.save()
-        
+
+
+def _write_json(path: str | Path, data: dict[str, Any]) -> None:
+    """Write a config file so that a crash or an error part way leaves the old file as it was.
+
+    Args:
+        path: The file. If it is a link, the file it leads to is written.
+        data: What to write.
+
+    Raises:
+        PermissionError: If the file is read-only, for example because it is not checked out.
+        TypeError: If the data cannot be written as JSON.
+        OSError: If the file cannot be written.
+    """
+    text = json.dumps(data, sort_keys=True, indent=4)
+    target = Path(path).resolve()
+    if target.exists() and not os.access(target, os.W_OK):
+        raise PermissionError(f'{target} is read-only.')
+    temporary = None
+    try:
+        handle, temporary = tempfile.mkstemp(prefix=f'{target.name}.', suffix='.tmp', dir=target.parent)
+        with open(handle, 'w', encoding='utf-8') as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        if target.exists():
+            shutil.copymode(target, temporary)
+        else:
+            # mkstemp makes a private file, but a new config gets the usual access.
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(temporary, 0o666 & ~umask)
+        os.replace(temporary, target)
+    except PermissionError as err:
+        # The folder is read-only, or on Windows another program has the file open.
+        log.debug(f'Writing {target} in place: {err}')
+        target.write_text(text, encoding='utf-8')
+    finally:
+        if temporary is not None:
+            Path(temporary).unlink(missing_ok=True)

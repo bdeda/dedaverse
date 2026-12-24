@@ -18,6 +18,7 @@
 """Tests for config loading, saving and layering, isolated to a temporary home directory."""
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -213,6 +214,58 @@ class TestUserConfig:
         user = UserConfig(projects={'OldName': str(tmp_path / 'film')}, current_project='OldName')
         user.load_project('OldName')
         assert user.current_project == 'NewName'
+
+
+class TestSafeSaving:
+    def cfg(self, isolated):
+        return isolated / '.dedaverse' / 'user.cfg'
+
+    def test_a_failed_save_keeps_the_old_file(self, isolated):
+        UserConfig(roles=['rigger']).save()
+        with patch.object(_config.os, 'replace', side_effect=OSError('disk full')), pytest.raises(OSError):
+            UserConfig(roles=['animator']).save()
+        assert UserConfig.load().roles == ['rigger'] and [p.name for p in self.cfg(isolated).parent.iterdir()] == ['user.cfg']
+
+    def test_data_that_cannot_be_written_keeps_the_old_file(self, isolated):
+        UserConfig(roles=['rigger']).save()
+        with pytest.raises(TypeError):
+            UserConfig(roles=[object()]).save()
+        assert UserConfig.load().roles == ['rigger']
+
+    def test_a_read_only_file_is_not_replaced(self, tmp_path):
+        """A file under Perforce is read-only until it is checked out."""
+        path = tmp_path / 'a.cfg'
+        path.write_text('old')
+        with patch.object(_config.os, 'access', return_value=False), pytest.raises(PermissionError):
+            _config._write_json(path, {})
+        assert path.read_text() == 'old'
+
+    def test_a_link_and_the_file_mode_are_kept(self, tmp_path):
+        real, link = tmp_path / 'real.cfg', tmp_path / 'link.cfg'
+        real.write_text('old')
+        real.chmod(0o640)
+        link.symlink_to(real)
+        _config._write_json(link, {'a': 1})
+        assert link.is_symlink() and json.loads(real.read_text()) == {'a': 1} and real.stat().st_mode & 0o777 == 0o640
+
+    @pytest.mark.parametrize('call', ['mkstemp', 'replace'])
+    def test_writes_in_place_where_the_file_cannot_be_replaced(self, tmp_path, call):
+        """The folder may be read-only, or on Windows another program may have the file open."""
+        path = tmp_path / 'a.cfg'
+        path.write_text('old')
+        owner = _config.tempfile if call == 'mkstemp' else _config.os
+        with patch.object(owner, call, side_effect=PermissionError('no')):
+            _config._write_json(path, {'a': 1})
+        assert json.loads(path.read_text()) == {'a': 1} and list(tmp_path.glob('a.cfg*')) == [path]
+
+    @pytest.mark.parametrize('text', ['', '{"current_project": "a", "pro', '[]', '{"apps": [{"nam": 1}]}'])
+    def test_a_damaged_user_config_is_set_aside(self, isolated, caplog, text):
+        self.cfg(isolated).parent.mkdir()
+        self.cfg(isolated).write_text(text)
+        assert LayeredConfig().user == UserConfig()
+        kept = list(self.cfg(isolated).parent.glob('user.cfg.damaged-*'))
+        assert len(kept) == 1 and kept[0].read_text() == text and not self.cfg(isolated).exists()
+        assert kept[0].name in caplog.text
 
 
 class TestLayeredConfig:
