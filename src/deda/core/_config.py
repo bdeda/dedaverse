@@ -518,9 +518,9 @@ class LayeredConfig:
     
     @classmethod
     def instance(cls) -> 'LayeredConfig':
-        """Return the LayeredConfig singleton."""
+        """Return the LayeredConfig singleton, loading the site and user config on first use."""
         if not hasattr(cls, '_instance'):
-            cls._instance = super().__new__(cls)
+            return cls()
         return cls._instance
                
     @property
