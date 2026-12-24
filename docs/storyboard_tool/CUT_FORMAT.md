@@ -6,6 +6,7 @@ Implemented in `src/deda/plugins/storyboard/`. Tests: `tests/test_storyboard_*.p
 
 ```
 {project_root}/Sequences/SQ010/edit/SQ010_edit_cut_v012.json     the cut (numbered versions, never overwritten)
+{project_root}/Sequences/SQ010/audio/SQ010_audio_door_v001.wav   sound files added from outside the project
 {project_root}/Sequences/SQ010/SH0040/boards/                    plates
 {project_root}/Sequences/SQ010/SH0040/previz/                    blockout
 {project_root}/Sequences/SQ010/SH0040/final/                     final takes

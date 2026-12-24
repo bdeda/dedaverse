@@ -15,10 +15,11 @@
 # limitations under the License.
 #
 # ###################################################################################
-"""The Storyboard Studio window: open a cut, sketch over a plate in layers, publish it, and see what that affects."""
+"""The Storyboard Studio window: play and edit a cut with its sound, sketch over plates, and see what that affects."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,27 +28,36 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from deda.core import LayeredConfig
 
 from . import _render
-from ._model import Cut, CutFormatError, Plate, ShotSpec, StageTake, new_id
+from ._audio import AUDIO_EXTENSIONS, add_audio_clip, import_sound, sound_frames
+from ._edit_panel import EditPanel
+from ._model import (AUDIO_KINDS, STAGE_BEST, STAGES, Cut, CutFormatError, Plate, ShotSpec, StageTake, new_id)
+from ._playback import Player, PlayRange
+from ._player_view import ClipReader, PlayerView
 from ._revisions import (OutOfDate, import_board_image, keep_take, out_of_date, plate_sketch_path,
                          save_plate_version)
 from ._sketch import (PlateSketch, SketchHistory, SketchLayer, add_layer, load_sketch, move_layer, new_sketch,
                       next_layer_name, remove_layer, replace_layer, scale_layer)
 from ._sketch_canvas import TOOL_BRUSH, TOOL_ERASER, TOOL_MOVE, SketchCanvas
+from ._sound_library import SoundLibrary
 from ._store import load_cut, locate_cut, save_new_version
-from ._timeline import EditHistory
+from ._timeline import EditHistory, frames_to_timecode, plate_at, plate_ranges, shot_at, shot_ranges
+from ._timeline_view import TimelineView
 
 __all__ = ['StoryboardWindow', 'describe_out_of_date']
 
 log = logging.getLogger(__name__)
 
 _ID = QtCore.Qt.ItemDataRole.UserRole
+_LOOPS = ('Play once', 'Loop shot', 'Loop cut')
+_SOUNDS = f'Sounds ({" ".join("*" + ext for ext in AUDIO_EXTENSIONS)})'
 _IMAGES = 'Images (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff)'
 
 
 class StoryboardWindow(QtWidgets.QMainWindow):
-    """Sketch over storyboard plates and publish new plate versions.
+    """Play and edit a cut, sketch over its plates and publish new plate versions.
 
-    The picture is the centre of the window. Shots and layers are docks that "Focus on picture" hides.
+    The picture is the centre of the window. It shows either the plate being drawn on or the frame at the playhead;
+    undo and redo act on whichever is showing. The docks around it are hidden by "Focus on picture".
     """
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
@@ -63,16 +73,50 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._sketches: dict[str, SketchHistory] = {}
         self._plate_id = ''
         self._filling = False
+        self._playhead = 0
+        self._selection = ('', '')
+        self._clips: ClipReader | None = None
+        self._library = SoundLibrary(self)
+        self._library.ready.connect(self._on_sound_ready)
+        self._library.failed.connect(self._on_sound_failed)
+        #: Sounds being decoded so they can be added to the cut: file to (start frame, kind).
+        self._adding: dict[str, tuple[int, str]] = {}
+        #: Flattened sketches in progress, so playing shows them: plate id to (sketch, image).
+        self._flat: dict[str, tuple[PlateSketch, QtGui.QImage]] = {}
 
         self.canvas = SketchCanvas(self)
         self.canvas.changed.connect(self._on_sketch_changed)
         self.canvas.message.connect(self._say)
-        self.setCentralWidget(self.canvas)
+        self.view = PlayerView(self)
+        self.player = Player(self)
+        self.player.frame_changed.connect(self._on_player_frame)
+        self.player.playing_changed.connect(lambda _on: self._refresh())
+        self.player.message.connect(self._say)
+        self._stack = QtWidgets.QStackedWidget()
+        self._stack.addWidget(self.canvas)
+        self._stack.addWidget(self.view)
+        self.setCentralWidget(self._stack)
         self._build_toolbar()
         self._build_shots_dock()
         self._build_layers_dock()
+        self._build_edit_dock()
+        self._build_timeline_dock()
         self.resize(1440, 900)
         self._refresh()
+
+    def apply_edit(self, cut: Cut, label: str = '') -> None:
+        """Replace the cut with an edited copy, as one undo step, and show the frame at the playhead.
+
+        Args:
+            cut: The edited cut.
+            label: What was done, to show the artist.
+        """
+        self.player.stop()
+        self._cut_history.push(self._cut)
+        self._replace_cut(cut)
+        self.show_frame(self._playhead)
+        if label:
+            self._say(label)
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         """Ask before closing with work that is not saved."""
@@ -99,19 +143,47 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._forget()
         self._cut, self._cut_path, self._root, self._sequence = cut, Path(path), root, sequence
         self._load_image = _render.project_image_loader(root)
+        self._clips = ClipReader(root)
+        self._library.open(root)
+        self.timeline.set_cut(cut)
+        self.timeline.fit()
+        for file in dict.fromkeys(clip.file for clip in cut.audio):
+            self._library.request(file)
         self._fill_plates()
         first = next((plate for shot in cut.shots for plate in shot.plates), None)
         if first is not None:
             self.select_plate(first.id)
+        else:
+            self.show_frame(0)
         self._refresh()
         return True
 
+    @property
+    def drawing(self) -> bool:
+        """``True`` while the plate being drawn on is showing, ``False`` while the cut is."""
+        return self._stack.currentWidget() is self.canvas
+
+    def redo(self) -> None:
+        """Redo a stroke while drawing, or an edit of the cut otherwise."""
+        if self.drawing:
+            self.canvas.redo()
+        else:
+            self.redo_cut()
+
+    def redo_cut(self) -> None:
+        """Redo the last undone change to the cut."""
+        if self._cut is not None and self._cut_history.can_redo:
+            self._step_cut(self._cut_history.redo)
+
     def select_plate(self, plate_id: str) -> None:
-        """Show a plate, with the sketch in progress on it if there is one."""
+        """Show a plate to draw on, with the sketch in progress on it if there is one."""
         if self._cut is None or self.canvas.busy:
             return
-        _, plate = self._find(plate_id)
+        self.player.stop()
+        shot, plate = self._find(plate_id)
         self._plate_id = plate_id
+        self._stack.setCurrentWidget(self.canvas)
+        self._go_to_plate(shot, plate)
         history = self._sketches.get(plate_id)
         if history is None:
             try:
@@ -124,6 +196,39 @@ class StoryboardWindow(QtWidgets.QMainWindow):
                 return
             self._sketches[plate_id] = history
         self.canvas.set_history(history, self._load_image)
+
+    def show_frame(self, frame: int) -> None:
+        """Move the playhead and show that frame of the cut."""
+        if self._cut is None or self.canvas.busy:
+            return
+        self._set_playhead(min(max(frame, 0), max(0, self._cut.duration - 1)))
+        if self.drawing:
+            self._stack.setCurrentWidget(self.view)
+            self._refresh()
+        self.view.show_frame(self._cut, self._playhead, self._stage.currentData(), self._plate_image, self._clips)
+
+    def toggle_play(self) -> None:
+        """Play from the playhead, or stop."""
+        if self.player.playing:
+            self.player.stop()
+            return
+        if self._cut is None or not self._cut.duration or self.canvas.busy:
+            return
+        first, end = 0, self._cut.duration
+        mode = self._loop.currentIndex()
+        if mode == 1:
+            covered = shot_at(self._cut, self._playhead)
+            first, end = covered.start, covered.end
+        start = self._playhead if mode or self._playhead < end - 1 else first
+        self.show_frame(start)
+        self.player.play(self._cut, self._library.sounds, PlayRange(first, end, start, self._cut.fps, bool(mode)))
+
+    def undo(self) -> None:
+        """Undo a stroke while drawing, or an edit of the cut otherwise."""
+        if self.drawing:
+            self.canvas.undo()
+        else:
+            self.undo_cut()
 
     def _add_image(self) -> None:
         shot, _ = self._find(self._plate_id)
@@ -144,8 +249,31 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._insert(layer)
         self._tools[TOOL_MOVE].trigger()
 
+    def _add_sound(self, kind: str) -> None:
+        source, _ = QtWidgets.QFileDialog.getOpenFileName(self, f'Add {kind}', str(self._root), _SOUNDS)
+        if not source:
+            return
+        try:
+            file = import_sound(self._root, self._sequence, source)
+        except (OSError, ValueError) as err:
+            self._fail('Could not add the sound', err)
+            return
+        self._adding[file] = (self._playhead, kind)
+        if file in self._library.sounds:
+            self._on_sound_ready(file)
+        else:
+            self._library.request(file)
+
     def _add_sketch_layer(self) -> None:
         self._insert(SketchLayer(id=new_id('layer'), name=next_layer_name(self.canvas.sketch)))
+
+    def _build_edit_dock(self) -> None:
+        self._edit = EditPanel()
+        self._edit.edited.connect(self._on_edited)
+        self._edit.message.connect(self._say)
+        self._edit_dock = self._dock('Edit', self._edit, QtCore.Qt.DockWidgetArea.RightDockWidgetArea)
+        self.tabifyDockWidget(self._layers_dock, self._edit_dock)
+        self._layers_dock.raise_()
 
     def _build_layers_dock(self) -> None:
         body = QtWidgets.QWidget()
@@ -197,6 +325,51 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._shots.currentItemChanged.connect(self._on_plate_selected)
         self._shots_dock = self._dock('Shots and plates', self._shots, QtCore.Qt.DockWidgetArea.LeftDockWidgetArea)
 
+    def _build_timeline_dock(self) -> None:
+        body = QtWidgets.QWidget()
+        column = QtWidgets.QVBoxLayout(body)
+        column.setContentsMargins(6, 4, 6, 4)
+        row = QtWidgets.QHBoxLayout()
+        self._play = _button('Play', self.toggle_play)
+        self._play.setToolTip('Play or stop (Space)')
+        row.addWidget(self._play)
+        self._time = QtWidgets.QLabel()
+        self._time.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
+        row.addWidget(self._time)
+        self._loop = QtWidgets.QComboBox()
+        self._loop.addItems(_LOOPS)
+        self._loop.setAccessibleName('Looping')
+        self._loop.currentIndexChanged.connect(lambda _index: self.player.stop())
+        row.addWidget(self._loop)
+        self._stage = QtWidgets.QComboBox()
+        self._stage.setAccessibleName('Stage to show')
+        self._stage.addItem('Show best available', STAGE_BEST)
+        for stage in reversed(STAGES):
+            self._stage.addItem(f'Show {stage}', stage)
+        self._stage.currentIndexChanged.connect(lambda _index: self.show_frame(self._playhead))
+        row.addWidget(self._stage)
+        row.addStretch(1)
+        self._follow = QtWidgets.QCheckBox('Dialogue and effects follow shots')
+        self._follow.setChecked(True)
+        self._follow.toggled.connect(self._set_follow)
+        row.addWidget(self._follow)
+        self._add_sound_button = QtWidgets.QPushButton('Add sound')
+        menu = QtWidgets.QMenu(self._add_sound_button)
+        for kind in AUDIO_KINDS:
+            action = menu.addAction(f'{kind.capitalize()}...')
+            action.triggered.connect(lambda _=False, name=kind: self._add_sound(name))
+        self._add_sound_button.setMenu(menu)
+        row.addWidget(self._add_sound_button)
+        self._fit = _button('Fit', lambda: self.timeline.fit())  # pylint: disable=unnecessary-lambda
+        row.addWidget(self._fit)
+        column.addLayout(row)
+        self.timeline = TimelineView()
+        self.timeline.scrubbed.connect(self._on_scrubbed)
+        self.timeline.edited.connect(self._on_edited)
+        self.timeline.selected.connect(self._on_selected)
+        column.addWidget(self.timeline)
+        self._timeline_dock = self._dock('Timeline', body, QtCore.Qt.DockWidgetArea.BottomDockWidgetArea)
+
     def _build_toolbar(self) -> None:
         toolbar = self.addToolBar('Storyboard')
         toolbar.setMovable(False)
@@ -208,7 +381,7 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         group = QtGui.QActionGroup(self)
         self._tools: dict[str, QtGui.QAction] = {}
         for tool, label, key in ((TOOL_BRUSH, 'Brush', 'B'), (TOOL_ERASER, 'Eraser', 'E'), (TOOL_MOVE, 'Move', 'V')):
-            action = self._action(toolbar, label, lambda _=False, name=tool: setattr(self.canvas, 'tool', name), key)
+            action = self._action(toolbar, label, lambda _=False, name=tool: self._choose_tool(name), key)
             action.setCheckable(True)
             group.addAction(action)
             self._tools[tool] = action
@@ -223,11 +396,17 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._size.valueChanged.connect(lambda value: setattr(self.canvas, 'brush_size', float(value)))
         toolbar.addWidget(self._size)
         toolbar.addSeparator()
-        self._undo_action = self._action(toolbar, 'Undo', self.canvas.undo, keys.Undo)
-        self._redo_action = self._action(toolbar, 'Redo', self.canvas.redo, keys.Redo)
+        self._undo_action = self._action(toolbar, 'Undo', self.undo, keys.Undo)
+        self._redo_action = self._action(toolbar, 'Redo', self.redo, keys.Redo)
         toolbar.addSeparator()
         self._focus_action = self._action(toolbar, 'Focus on picture', self._set_focus_mode, 'F')
         self._focus_action.setCheckable(True)
+        for key, slot in (('Space', self.toggle_play), (',', lambda: self._step(-1)), ('.', lambda: self._step(1)),
+                          ('PgUp', lambda: self._step_shot(-1)), ('PgDown', lambda: self._step_shot(1))):
+            action = QtGui.QAction(self)
+            action.setShortcut(QtGui.QKeySequence(key))
+            action.triggered.connect(lambda _=False, call=slot: call())
+            self.addAction(action)
 
     def _action(self, toolbar: QtWidgets.QToolBar, text: str, slot, shortcut=None) -> QtGui.QAction:
         action = toolbar.addAction(text)
@@ -249,6 +428,18 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, 'Open cut', start, 'Cuts (*.json)')
         if path:
             self.open_cut(path)
+
+    def _choose_tool(self, tool: str) -> None:
+        """Pick a drawing tool, and go to the plate at the playhead if the cut is showing."""
+        self.canvas.tool = tool
+        if self._cut is None or self.drawing:
+            return
+        covered = shot_at(self._cut, self._playhead)
+        hold = plate_at(covered.shot, self._playhead - covered.start) if covered else None
+        if hold is None:
+            self._say('There is no plate here to draw on.')
+            return
+        self.select_plate(hold.plate.id)
 
     def _delete_layer(self) -> None:
         self.canvas.commit(remove_layer(self.canvas.sketch, self.canvas.active_layer))
@@ -316,7 +507,20 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         raise KeyError(f'No plate {plate_id!r} in the cut.')
 
     def _forget(self) -> None:
+        self.player.stop()
         self.canvas.clear()
+        self.view.clear()
+        self._stack.setCurrentWidget(self.canvas)
+        if self._clips is not None:
+            self._clips.close()
+        self._library.close()
+        self._clips = None
+        self._adding.clear()
+        self._flat.clear()
+        self._selection, self._playhead = ('', ''), 0
+        self.timeline.set_cut(None)
+        self.timeline.set_sounds({}, {})
+        self._edit.set_state(None, '', '', 0)
         self._cut = self._cut_path = self._root = self._load_image = None
         self._cut_history = EditHistory()
         self._cut_changed = False
@@ -324,6 +528,15 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._plate_id = ''
         self._fill_plates()
         self._refresh()
+
+    def _go_to_plate(self, shot: ShotSpec, plate: Plate) -> None:
+        """Move the playhead to a plate unless it is already on it."""
+        start = next(covered.start for covered in shot_ranges(self._cut) if covered.shot is shot)
+        hold = next((item for item in plate_ranges(shot) if item.plate is plate), None)
+        if hold is not None and not start + hold.start <= self._playhead < start + hold.end:
+            self._set_playhead(start + hold.start)
+        else:
+            self._set_playhead(self._playhead)
 
     def _insert(self, layer: SketchLayer) -> None:
         sketch = add_layer(self.canvas.sketch, layer, self.canvas.active_layer)
@@ -336,9 +549,7 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._cut_history.push(self._cut)
         for take in _takes(shot):
             keep_take(shot, take)
-        self._cut_changed = True
-        self._fill_plates()
-        self._refresh()
+        self._replace_cut(self._cut)
 
     def _may_discard(self) -> bool:
         """Return ``True`` if nothing is unsaved, or the artist agrees to lose it."""
@@ -351,6 +562,10 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         answer = QtWidgets.QMessageBox.question(self, 'Unsaved work', f'Discard {" and ".join(unsaved)}?',
                                                 buttons.Discard | buttons.Cancel, buttons.Cancel)
         return answer == buttons.Discard
+
+    def _on_edited(self, cut: Cut, label: str) -> None:
+        # The sender is still handling the event that caused this, and the edit rebuilds it.
+        QtCore.QTimer.singleShot(0, lambda: self.apply_edit(cut, label) if self._cut is not None else None)
 
     def _on_layer_item_changed(self, item: QtWidgets.QListWidgetItem) -> None:
         sketch, layer_id = self.canvas.sketch, item.data(_ID)
@@ -385,6 +600,38 @@ class StoryboardWindow(QtWidgets.QMainWindow):
             # Selecting rebuilds this tree, which must not happen inside its own signal.
             QtCore.QTimer.singleShot(0, lambda: self.select_plate(plate_id))
 
+    def _on_player_frame(self, frame: int) -> None:
+        self._set_playhead(frame)
+        self.view.show_frame(self._cut, frame, self._stage.currentData(), self._plate_image, self._clips)
+
+    def _on_scrubbed(self, frame: int) -> None:
+        self.player.stop()
+        self.show_frame(frame)
+
+    def _on_selected(self, kind: str, item_id: str) -> None:
+        self._selection = (kind, item_id)
+        self._edit.set_state(self._cut, kind, item_id, self._playhead)
+        if kind in ('shot', 'audio'):
+            self._edit_dock.raise_()
+
+    def _on_sound_failed(self, file: str, problem: str) -> None:
+        if self._adding.pop(file, None) is not None:
+            self._fail('Could not add the sound', ValueError(f'{Path(file).name}: {problem}'))
+        else:
+            self._say(f'{Path(file).name} will be silent: {problem}')
+
+    def _on_sound_ready(self, file: str) -> None:
+        sounds = self._library.sounds
+        self.timeline.set_sounds(self._library.envelopes,
+                                 {name: sound_frames(sound, self._cut.fps) for name, sound in sounds.items()})
+        wanted = self._adding.pop(file, None)
+        if wanted is not None:
+            cut = self._cut.copy()
+            clip = add_audio_clip(cut, file, wanted[0], sound_frames(sounds[file], cut.fps), wanted[1])
+            self._selection = ('audio', clip.id)
+            self.apply_edit(cut, f'Added {Path(file).name}')
+            self._edit_dock.raise_()
+
     def _on_scale(self, value: int) -> None:
         if not self._filling:
             layer_id = self.canvas.active_layer
@@ -395,12 +642,26 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._fill_plates()
         self._refresh()
 
+    def _plate_image(self, plate: Plate) -> QtGui.QImage:
+        """Return a plate as it should play, including a sketch in progress."""
+        history = self._sketches.get(plate.id)
+        if history is None or not history.can_undo:
+            return self._load_image(plate.file)
+        known = self._flat.get(plate.id)
+        if known is None or known[0] is not history.current:
+            known = self._flat[plate.id] = (history.current, _render.flatten_sketch(history.current, self._load_image))
+        return known[1]
+
     def _refresh(self) -> None:
         """Update which controls are enabled and the text that depends on the selection."""
         history, sketch = self.canvas.history, self.canvas.sketch
         layer = next((item for item in sketch.layers if item.id == self.canvas.active_layer), None) if sketch else None
-        self._undo_action.setEnabled(history is not None and history.can_undo)
-        self._redo_action.setEnabled(history is not None and history.can_redo)
+        undoing = history if self.drawing else self._cut_history
+        self._undo_action.setEnabled(undoing is not None and undoing.can_undo)
+        self._redo_action.setEnabled(undoing is not None and undoing.can_redo)
+        self._play.setText('Stop' if self.player.playing else 'Play')
+        for control in (self._play, self._stage, self._add_sound_button, self._fit):
+            control.setEnabled(self._cut is not None)
         self._save_cut_action.setEnabled(self._cut_changed)
         self._undo_cut_action.setEnabled(self._cut_history.can_undo)
         for control in (self._add_sketch, self._add_image_button, self._opacity):
@@ -428,6 +689,28 @@ class StoryboardWindow(QtWidgets.QMainWindow):
             self._reopen.setEnabled(plate_sketch_path(self._root, plate) is not None)
         self._status.setText('\n'.join(['Out of date:', *lines]) if lines else '')
         self._keep.setVisible(bool(lines))
+
+    def _replace_cut(self, cut: Cut) -> None:
+        """Show a changed cut everywhere, keeping the selection and plate where they still exist."""
+        self._cut = cut
+        self._cut_changed = True
+        plates = {plate.id for shot in cut.shots for plate in shot.plates}
+        if self._plate_id not in plates:
+            self._plate_id = ''
+            self.canvas.clear()
+        self.timeline.set_cut(cut)
+        kind, item_id = self._selection
+        known = {'shot': {shot.id for shot in cut.shots}, 'audio': {clip.id for clip in cut.audio}, 'plate': plates}
+        if item_id not in known.get(kind, ()):
+            self._selection = ('', '')
+        self._playhead = min(self._playhead, max(0, cut.duration - 1))
+        self.timeline.select(*self._selection)
+        self._edit.set_state(cut, *self._selection, self._playhead)
+        self._set_playhead(self._playhead)
+        for file in dict.fromkeys(clip.file for clip in cut.audio):
+            self._library.request(file)
+        self._fill_plates()
+        self._refresh()
 
     def _reopen_layers(self) -> None:
         """Load the layers saved with this plate version, over the image they were drawn on."""
@@ -483,8 +766,9 @@ class StoryboardWindow(QtWidgets.QMainWindow):
             self._fail('Could not save the plate', err)
             return False
         self._cut_history.push(before)
-        self._cut_changed = True
         del self._sketches[plate.id]
+        self._flat.pop(plate.id, None)
+        self._replace_cut(self._cut)
         self.select_plate(plate.id)
         self._say(f'Saved {path.name}. Save the cut to keep using it.')
         return True
@@ -493,8 +777,18 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self.statusBar().showMessage(text, 8000)
 
     def _set_focus_mode(self, on: bool) -> None:
-        self._shots_dock.setVisible(not on)
-        self._layers_dock.setVisible(not on)
+        for dock in (self._shots_dock, self._layers_dock, self._edit_dock, self._timeline_dock):
+            dock.setVisible(not on)
+
+    def _set_follow(self, on: bool) -> None:
+        self.timeline.follow = self._edit.follow = on
+
+    def _set_playhead(self, frame: int) -> None:
+        self._playhead = frame
+        self.timeline.set_playhead(frame)
+        self._edit.set_playhead(frame)
+        fps = self._cut.fps
+        self._time.setText(f'{frames_to_timecode(frame, fps)} / {frames_to_timecode(self._cut.duration, fps)}')
 
     def _shift(self, by: int) -> None:
         self.canvas.commit(move_layer(self.canvas.sketch, self.canvas.active_layer, by))
@@ -504,22 +798,41 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         swatch.fill(QtGui.QColor(self.canvas.color))
         self._color_action.setIcon(QtGui.QIcon(swatch))
 
-    def undo_cut(self) -> None:
-        """Undo the last plate version or "keep" in the cut. Files already written stay on disk."""
-        if self._cut is None or not self._cut_history.can_undo:
-            return
+    def _step(self, by: int) -> None:
+        self.player.stop()
+        self.show_frame(self._playhead + by)
+
+    def _step_cut(self, step: Callable[[Cut], Cut]) -> None:
+        """Undo or redo a change to the cut, staying on the plate or the frame that is showing."""
+        self.player.stop()
         files = {plate.id: plate.file for shot in self._cut.shots for plate in shot.plates}
-        self._cut = self._cut_history.undo(self._cut)
-        self._cut_changed = True
-        for shot in self._cut.shots:
+        cut = step(self._cut)
+        for shot in cut.shots:
             for plate in shot.plates:
                 history = self._sketches.get(plate.id)
                 if files.get(plate.id) != plate.file and history is not None and not history.can_undo:
                     del self._sketches[plate.id]
-        self._fill_plates()
-        if self._plate_id:
+        drawing = self.drawing
+        self._replace_cut(cut)
+        if drawing and self._plate_id:
             self.select_plate(self._plate_id)
-        self._refresh()
+        else:
+            self.show_frame(self._playhead)
+
+    def _step_shot(self, by: int) -> None:
+        """Go to the start of the next shot, or of this one and then the one before."""
+        if self._cut is None:
+            return
+        starts = [covered.start for covered in shot_ranges(self._cut)]
+        beyond = [start for start in starts if (start > self._playhead if by > 0 else start < self._playhead)]
+        if beyond:
+            self.player.stop()
+            self.show_frame(beyond[0] if by > 0 else beyond[-1])
+
+    def undo_cut(self) -> None:
+        """Undo the last change to the cut. Files already written stay on disk."""
+        if self._cut is not None and self._cut_history.can_undo:
+            self._step_cut(self._cut_history.undo)
 
 
 def describe_out_of_date(item: OutOfDate) -> str:

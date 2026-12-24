@@ -25,13 +25,13 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from deda.core import PluginRegistry, Tool
 from deda.plugins import storyboard
-from deda.plugins.storyboard import (PlateSketch, SketchHistory, SketchLayer, SketchStroke, add_layer, load_cut,
+from deda.plugins.storyboard import (AudioClip, PlateSketch, SketchHistory, SketchLayer, SketchStroke, add_layer, load_cut,
                                      new_sketch, plate_sketch_path, record_inputs, save_new_version)
 from deda.plugins.storyboard import __main__ as main_module
-from deda.plugins.storyboard import _render, _tool_window
+from deda.plugins.storyboard import _render, _sound_library, _tool_window
 from deda.plugins.storyboard._sketch_canvas import TOOL_ERASER, TOOL_MOVE, SketchCanvas
 from deda.plugins.storyboard._tool_window import StoryboardWindow, describe_out_of_date
-from storyboard_helpers import make_cut, make_take
+from storyboard_helpers import fake_multimedia, make_cut, make_take, make_wav
 
 LEFT = QtCore.Qt.MouseButton.LeftButton
 BUTTONS = QtWidgets.QMessageBox.StandardButton
@@ -441,6 +441,212 @@ class TestWindow:
         assert 'v002.png' in describe_out_of_date(storyboard.OutOfDate('version', 'a/x_v001.png', 'a/x_v002.png'))
         assert '48 frames' in describe_out_of_date(storyboard.OutOfDate('length', '48', '60'))
         assert 'blockout' in describe_out_of_date(storyboard.OutOfDate('blockout', 'a', 'b'))
+
+
+class TestPlaying:
+    """The window with a player whose clock the test controls."""
+
+    @pytest.fixture
+    def playing(self, window):
+        window.now = 0.0
+        window.player._clock = lambda: window.now
+        window.player._open_sink = lambda: None
+        window.player._timer.setInterval(10 ** 6)
+        return window
+
+    def at(self, window, seconds):
+        window.now = seconds
+        window.player.tick()
+
+    def test_play_and_stop(self, playing):
+        assert playing.drawing
+        playing.toggle_play()
+        assert not playing.drawing and playing._play.text() == 'Stop'
+        self.at(playing, 50 / 24)
+        assert playing._playhead == playing.timeline.playhead == 50 and playing._time.text().startswith('00:00:02:02')
+        assert playing.view.picture.layers[0].shot_id == 'SH0020'
+        playing.toggle_play()
+        assert playing._play.text() == 'Play' and playing._playhead == 50
+        playing.show_frame(143)
+        playing.toggle_play()
+        assert playing._playhead == 0
+
+    def test_loops(self, playing):
+        playing.show_frame(60)
+        playing._loop.setCurrentIndex(1)
+        playing.toggle_play()
+        self.at(playing, 60 / 24)
+        assert playing._playhead == 48
+        playing._loop.setCurrentIndex(2)
+        assert not playing.player.playing
+        playing.show_frame(143)
+        playing.toggle_play()
+        self.at(playing, 61 / 24)
+        assert playing._playhead == 0
+
+    def test_moving_around(self, playing):
+        playing._step(3)
+        playing._step(-1)
+        assert playing._playhead == 2
+        for by, frame in ((1, 48), (1, 120), (1, 120), (-1, 48), (-1, 0), (-1, 0)):
+            playing._step_shot(by)
+            assert playing._playhead == frame
+        playing.timeline.scrubbed.emit(50)
+        assert playing._playhead == 50
+        actions = {action.shortcut().toString(): action for action in playing.actions()}
+        actions['.'].trigger()
+        assert playing._playhead == 51
+
+    def test_drawing_goes_to_the_plate_at_the_playhead(self, playing):
+        playing.show_frame(60)
+        playing._tools['eraser'].trigger()
+        assert playing.drawing and playing._plate_id == 'p1' and playing._playhead == 60
+        playing.select_plate('p2')
+        assert playing._playhead == 120
+        without = playing._cut.copy()
+        without.shots[2].plates.clear()
+        playing.apply_edit(without)
+        playing._tools['brush'].trigger()
+        assert not playing.drawing and 'no plate' in playing.statusBar().currentMessage()
+
+    def test_sketches_in_progress_are_played(self, playing):
+        sketch = playing.canvas.sketch
+        playing.canvas.commit(storyboard.add_stroke(sketch, sketch.layers[0].id, line((50, 90), (250, 90))))
+        playing.show_frame(0)
+        image = playing.view.picture.layers[0].image
+        assert image.pixelColor(100, 90) == RED
+        playing.show_frame(1)
+        assert playing.view.picture.layers[0].image is image
+
+    def test_the_stage_can_be_chosen(self, playing):
+        playing._stage.setCurrentIndex(playing._stage.findData('boards'))
+        assert playing.view.picture.layers[0].stage == 'boards'
+
+    def test_edits_undo_and_redo(self, playing, qapp):
+        playing.timeline.selected.emit('shot', 'SH0010')
+        playing._edit._length.setValue(60)
+        qapp.processEvents()
+        assert playing._cut.shots[0].duration == 60 and not playing.drawing and playing._cut_changed
+        assert 'length' in playing.statusBar().currentMessage().lower() and playing._edit._length.value() == 60
+        assert 'made for 48 frames' in playing._status.text()
+        playing.undo()
+        assert playing._cut.shots[0].duration == 48 and playing._selection == ('shot', 'SH0010')
+        playing.redo()
+        assert playing._cut.shots[0].duration == 60 and not playing.drawing
+        playing.select_plate('p0')
+        playing.undo()
+        assert playing._cut.shots[0].duration == 60
+        playing.undo_cut()
+        assert playing.drawing and playing._cut.shots[0].duration == 48
+        playing._cut_history = storyboard.EditHistory()
+        playing.redo_cut()
+
+    def test_drawing_undo_and_redo_leave_the_cut(self, playing):
+        sketch = playing.canvas.sketch
+        playing.canvas.commit(storyboard.add_stroke(sketch, sketch.layers[0].id, line((50, 90))))
+        playing.undo()
+        assert playing.canvas.sketch.is_empty
+        playing.redo()
+        assert not playing.canvas.sketch.is_empty
+
+    def test_an_edit_can_remove_what_is_selected(self, playing):
+        playing.select_plate('p2')
+        playing.timeline.selected.emit('shot', 'SH0030')
+        after = playing._cut.copy()
+        del after.shots[2]
+        playing.apply_edit(after)
+        assert playing._plate_id == '' and playing._selection == ('', '') and playing._playhead == 119
+        playing.undo()
+        assert len(playing._cut.shots) == 3
+
+    def test_an_edit_that_arrives_after_closing_is_dropped(self, playing, qapp):
+        playing.timeline.edited.emit(playing._cut.copy(), 'late')
+        playing._forget()
+        qapp.processEvents()
+        assert playing._cut is None
+        playing.toggle_play()
+        playing.show_frame(3)
+        playing._step_shot(1)
+        playing._choose_tool('move')
+
+    def test_nothing_moves_during_a_stroke(self, playing):
+        playing.canvas._press(QtCore.QPointF(50, 50), 1.0)
+        playing.toggle_play()
+        playing.show_frame(9)
+        assert playing.drawing and not playing.player.playing
+        playing.canvas._cancel()
+
+    def test_sound_follows_shots_only_when_asked(self, playing):
+        playing._follow.setChecked(False)
+        assert not playing.timeline.follow and not playing._edit.follow
+
+
+class TestSound:
+    @pytest.fixture(autouse=True)
+    def multimedia(self):
+        with patch.object(_sound_library, 'load_multimedia', return_value=fake_multimedia()):
+            yield
+
+    def test_the_window_works_without_sound_support(self, window, project, tmp_path):
+        make_wav(project.root / 'Audio' / 'a.wav')
+        cut = window._cut.copy()
+        cut.audio = [AudioClip('a', 'Audio/a.wav', 0, 24)]
+        with patch.object(_sound_library, 'load_multimedia', return_value=None):
+            assert window.open_cut(save_new_version(cut, project.path.parent))
+            assert 'not supported on this computer' in window.statusBar().currentMessage()
+            window.show_frame(5)
+            assert window.view.picture is not None
+            with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+                self.add(window, make_wav(tmp_path / 'b.wav'))
+            assert warning.called and len(window._cut.audio) == 1
+
+    def settle(self, qapp, done):
+        loop = QtCore.QEventLoop()
+        timer = QtCore.QTimer()
+        timer.timeout.connect(lambda: loop.quit() if done() else None)
+        timer.start(5)
+        QtCore.QTimer.singleShot(10000, loop.quit)
+        loop.exec()
+        timer.stop()
+        assert done()
+
+    def add(self, window, path, kind='effects'):
+        with patch.object(QtWidgets.QFileDialog, 'getOpenFileName', return_value=(str(path), '')):
+            window._add_sound_button.menu().actions()[storyboard.AUDIO_KINDS.index(kind)].trigger()
+
+    def test_adding_a_sound(self, window, qapp, tmp_path):
+        self.add(window, '')
+        assert not window._adding
+        source = make_wav(tmp_path / 'door slam.wav', 0.5)
+        window.show_frame(30)
+        self.add(window, source)
+        self.settle(qapp, lambda: window._cut.audio)
+        clip, = window._cut.audio
+        assert (clip.start, clip.duration, clip.kind) == (30, 12, 'effects')
+        assert clip.file == 'Sequences/SQ010/audio/SQ010_audio_door-slam_v001.wav' and window._selection == ('audio', clip.id)
+        assert window.timeline._source_frames == {clip.file: 12}
+        self.add(window, window._root / clip.file, 'music')
+        assert len(window._cut.audio) == 2
+        window.undo()
+        window.undo()
+        assert not window._cut.audio
+
+    def test_sounds_that_cannot_be_used(self, window, qapp, tmp_path):
+        (tmp_path / 'bad.wav').write_bytes(b'x')
+        with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+            self.add(window, tmp_path / 'notes.txt')
+            assert warning.call_count == 1
+            self.add(window, tmp_path / 'bad.wav')
+            self.settle(qapp, lambda: warning.call_count == 2)
+        assert not window._cut.audio and not window._adding
+
+    def test_sounds_in_the_cut_are_loaded(self, window, qapp, project):
+        make_wav(project.root / 'Audio' / 'a.wav', 0.5)
+        cut = make_cut((24,))
+        cut.audio = [AudioClip('a', 'Audio/a.wav', 0, 12), AudioClip('b', 'Audio/gone.wav', 0, 12)]
+        assert window.open_cut(save_new_version(cut, project.path.parent))
+        assert 'gone.wav will be silent' in window.statusBar().currentMessage()
+        self.settle(qapp, lambda: 'Audio/a.wav' in window._library.sounds)
 
 
 class TestProjectRoot:
