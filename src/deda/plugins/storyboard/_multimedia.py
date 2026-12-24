@@ -17,7 +17,7 @@
 # ###################################################################################
 """Loading QtMultimedia, which can be missing even where the rest of PySide6 works.
 
-On Linux it needs system libraries (such as ``libva``) that a minimal installation does not have. The tool then works
+On Linux it needs system libraries (``libva-drm``, ``libpulse``) that a minimal installation does not have. The tool then works
 without sound, so this is loaded when it is first needed and never at import time.
 """
 from __future__ import annotations
