@@ -36,11 +36,9 @@ def _import_deda_and_dedaverse() -> None:
 def _import_deda_core() -> None:
     """deda.core and subpackages (finder, types, ai, viewer)."""
     import deda.core  # noqa: F401
-    import deda.core._app_launcher  # noqa: F401
     import deda.core._check_for_updates  # noqa: F401
     import deda.core._config  # noqa: F401
     import deda.core._plugin  # noqa: F401
-    import deda.core._preferences  # noqa: F401
     import deda.core._types  # noqa: F401
     import deda.core.finder  # noqa: F401
     import deda.core.finder._blender  # noqa: F401
@@ -117,7 +115,6 @@ def _import_deda_app() -> None:
     import deda.app._dialogs  # noqa: F401
     import deda.app._main_window  # noqa: F401
     import deda.app._panel  # noqa: F401
-    import deda.app._preferences  # noqa: F401
     import deda.app._project_settings  # noqa: F401
     import deda.app._taskbar_icon  # noqa: F401
 

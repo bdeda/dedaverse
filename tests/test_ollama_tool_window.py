@@ -20,7 +20,7 @@ import sys
 import types
 
 import pytest
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from deda.plugins.ollama import _tool_window as tw
 
@@ -55,18 +55,6 @@ class FakeApi:
             raise self.error
         return 'a picture of a cat'
 
-    def generate_image(self, model, prompt, output_path):
-        self.calls.append(('image', model, prompt, output_path))
-        if self.error:
-            raise self.error
-        return self.image_bytes
-
-    def generate_3d_from_image(self, model, image_path, prompt, output_path):
-        self.calls.append(('3d', model, image_path, prompt, output_path))
-        if self.error:
-            raise self.error
-        return b'mesh-bytes'
-
 
 class FakeService:
     def __init__(self):
@@ -91,12 +79,6 @@ def dialogs(monkeypatch):
 @pytest.fixture
 def api(monkeypatch):
     fake = FakeApi()
-    image = QtGui.QImage(8, 8, QtGui.QImage.Format.Format_RGB32)
-    image.fill(QtCore.Qt.red)
-    buffer = QtCore.QBuffer()
-    buffer.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
-    image.save(buffer, 'PNG')
-    fake.image_bytes = bytes(buffer.data())
     monkeypatch.setattr(tw, 'OllamaApiClient', lambda base_url: fake)
     return fake
 
@@ -178,7 +160,7 @@ class TestModelLists:
         window = make_window()
         window._load_models()
         assert window._filter_models_for_category('text') == ['zzz']
-        assert window._filter_models_for_category('3d') == ['zzz']
+        assert window._filter_models_for_category('vision') == ['zzz']
         window._all_models = []
         assert window._filter_models_for_category('text') == []
         window._update_model_combos()
@@ -220,8 +202,7 @@ class TestModelLists:
         assert 'Failed to load models: refused' in window._status_bar.currentMessage()
 
     @pytest.mark.parametrize('title, category', [
-        ('Text Processing', 'text'), ('Image Processing', 'vision'), ('Image Generation', 'image_gen'),
-        ('3D from Image', '3d'), ('Settings', 'text')])
+        ('Text Processing', 'text'), ('Image Processing', 'vision'), ('Settings', 'text')])
     def test_the_active_tab_picks_the_category(self, make_window, title, category):
         window = make_window()
         index = window._tabs.addTab(QtWidgets.QWidget(), title)
@@ -277,12 +258,9 @@ class TestModelBrowser:
         window = make_window()
         asked = []
         monkeypatch.setattr(window, '_show_model_browser', lambda category: asked.append(category))
-        image_tab, tab_3d = window._create_image_generation_tab(), window._create_3d_generation_tab()
         button(window._tabs.widget(0), 'Download Models...').click()
         button(window._tabs.widget(1), 'Download Models...').click()
-        button(image_tab, 'Download Models...').click()
-        button(tab_3d, 'Download Models...').click()
-        assert asked == ['text', 'vision', 'image_gen', '3d']
+        assert asked == ['text', 'vision']
 
 
 class TestTextTab:
@@ -354,70 +332,6 @@ class TestVisionTab:
         monkeypatch.setattr(QtWidgets.QFileDialog, 'getOpenFileName', staticmethod(lambda *a, **k: ('', '')))
         button(widget, 'Browse...').click()
         assert path_edit.text() == 'C:/x.png'
-
-
-class TestHiddenTabs:
-    """The image and 3D generation tabs are built but not yet shown; they still have to work."""
-
-    @pytest.fixture
-    def window(self, make_window, api):
-        window = make_window()
-        return window
-
-    def test_image_generation(self, window, api, tmp_path, dialogs, monkeypatch):
-        tab = window._create_image_generation_tab()
-        box = tab.findChild(QtWidgets.QComboBox, 'model_image_gen')
-        box.addItem('flux')
-        box.setCurrentText('flux')
-        button(tab, 'Generate Image').click()
-        assert dialogs[-1][:2] == ('warning', 'Missing Information')
-        tab.findChildren(QtWidgets.QTextEdit)[0].setPlainText('a tree')
-        target = tmp_path / 'tree.png'
-        monkeypatch.setattr(QtWidgets.QFileDialog, 'getSaveFileName', staticmethod(lambda *a, **k: (str(target), '')))
-        browse = [b for b in tab.findChildren(QtWidgets.QPushButton) if b.text() == 'Browse...'][0]
-        browse.click()
-        assert line_edits(tab)[0].text() == str(target)
-        button(tab, 'Generate Image').click()
-        preview = [l for l in tab.findChildren(QtWidgets.QLabel) if l.minimumHeight() == 300][0]
-        assert api.calls[-1] == ('image', 'flux', 'a tree', str(target)) and preview.pixmap() is not None
-        monkeypatch.setattr(QtWidgets.QFileDialog, 'getSaveFileName', staticmethod(lambda *a, **k: ('', '')))
-        browse.click()
-        api.image_bytes = b'not an image'
-        button(tab, 'Generate Image').click()
-        assert preview.text() == 'Failed to load generated image'
-        api.error = RuntimeError('gpu busy')
-        button(tab, 'Generate Image').click()
-        assert preview.text() == 'Error: gpu busy' and button(tab, 'Generate Image').isEnabled()
-
-    def test_3d_generation(self, window, api, tmp_path, dialogs, monkeypatch):
-        tab = window._create_3d_generation_tab()
-        box = tab.findChild(QtWidgets.QComboBox, 'model_3d')
-        box.addItem('shap-e')
-        box.setCurrentText('shap-e')
-        button(tab, 'Generate 3D Model').click()
-        assert dialogs[-1][:2] == ('warning', 'Missing Information')
-        edits = line_edits(tab)
-        edits[0].setText('C:/in.png')
-        button(tab, 'Generate 3D Model').click()
-        assert dialogs[-1][:2] == ('warning', 'Missing Output')
-        monkeypatch.setattr(QtWidgets.QFileDialog, 'getOpenFileName', staticmethod(lambda *a, **k: ('C:/other.png', '')))
-        monkeypatch.setattr(QtWidgets.QFileDialog, 'getSaveFileName', staticmethod(lambda *a, **k: (str(tmp_path / 'm.glb'), '')))
-        browse_buttons = [b for b in tab.findChildren(QtWidgets.QPushButton) if b.text() == 'Browse...']
-        browse_buttons[0].click()
-        browse_buttons[1].click()
-        assert edits[0].text() == 'C:/other.png' and edits[1].text() == str(tmp_path / 'm.glb')
-        tab.findChildren(QtWidgets.QTextEdit)[0].setPlainText('chair')
-        button(tab, 'Generate 3D Model').click()
-        status = tab.findChildren(QtWidgets.QTextEdit)[1].toPlainText()
-        assert api.calls[-1] == ('3d', 'shap-e', 'C:/other.png', 'chair', str(tmp_path / 'm.glb'))
-        assert 'Success!' in status and 'Model size: 10 bytes' in status
-        monkeypatch.setattr(QtWidgets.QFileDialog, 'getOpenFileName', staticmethod(lambda *a, **k: ('', '')))
-        monkeypatch.setattr(QtWidgets.QFileDialog, 'getSaveFileName', staticmethod(lambda *a, **k: ('', '')))
-        browse_buttons[0].click()
-        browse_buttons[1].click()
-        api.error = RuntimeError('no 3d here')
-        button(tab, 'Generate 3D Model').click()
-        assert 'Error: no 3d here' in tab.findChildren(QtWidgets.QTextEdit)[1].toPlainText()
 
 
 class TestSettingsTab:
