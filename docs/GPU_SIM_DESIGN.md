@@ -17,8 +17,9 @@ The main use is assumed to be game effects and previz, to be confirmed (section 
 
 **Goals**
 
-- Open a stage in the viewer, dock a Simulation panel, press Simulate, and see smoke and fire in the viewport,
-  hidden correctly behind the scene's geometry.
+- Open a stage in the viewer, dock a Simulation panel, press Simulate, and see smoke and fire in the same 3D
+  scene as the geometry. Each hides the other correctly, including smoke that wraps around an object.
+- Light the two together: fire lights nearby geometry, and smoke and geometry cast shadows on each other.
 - Use meshes from the stage as emitters and as colliders.
 - Cache frames as NanoVDB and scrub them with the existing playbar.
 - Export an image sequence or a flipbook atlas with alpha.
@@ -30,6 +31,8 @@ The main use is assumed to be game effects and previz, to be confirmed (section 
 - Liquids. They need a different solver and surface meshing (section 9, phase 5).
 - A node graph, sparse simulation domains, multiple GPUs, or AMD and Apple GPUs.
 - Final-frame film rendering.
+- Smoke or fire pushing objects. Geometry moves the gas, but not the reverse. This needs a rigid body solver and
+  belongs with the liquids design.
 
 **What would make this a failure even if it works**
 
@@ -54,7 +57,7 @@ The main use is assumed to be game effects and previz, to be confirmed (section 
 |----------|-------|-------|
 | **A. Viewer plugin that draws into the existing viewport (chosen)** | Reuses the window, camera, playbar, stage loading and overlays. Smoke sits in the real scene. | Needs a small plugin hook in the viewer and depth compositing with Storm. Needs the full USD build the viewer already requires. |
 | B. Separate tool window with its own viewport | Independent of usdview; runs with plain `usd-core`. | Duplicates the camera, playbar and scene drawing. |
-| C. Let Hydra Storm draw USD volumes | No renderer to write. | Storm's volume support needs USD built with OpenVDB, which is out of scope, and live frames would have to go through files. |
+| C. Let Hydra Storm draw USD volumes | No renderer to write. | Storm's volume support needs USD built with OpenVDB, which is out of scope, and live frames would have to go through files. It would not improve lighting: in OpenUSD 26.08, Storm's shadow pass leaves volumes out and its volume shader has shadows switched off. |
 
 Ben chose A, to reuse the 3D viewport and main window.
 
@@ -200,14 +203,29 @@ Each redraw, in the scene renderer callback:
 
 1. Resolve the multisampled depth into a texture, and copy it to a buffer shared with Warp
    (`wp.RegisteredGLBuffer`).
-2. Raymarch from the resolved camera, stopping at the scene's depth. Smoke is lit by one directional light plus
-   ambient, with a coarse shadow march; fire is emissive, coloured from temperature.
-3. Copy the premultiplied RGBA result to a texture and blend it over the scene.
+2. Work out the smoke's shadow on the scene (below) and darken the image with it.
+3. Raymarch from the resolved camera, stopping at the scene's depth. Smoke is lit by one key light plus ambient,
+   with a coarse shadow march; fire is emissive, coloured from temperature.
+4. Copy the premultiplied RGBA result to a texture and blend it over the scene.
 
 The image is rendered at half resolution while simulating or moving the camera, and at full resolution when still.
 
-Known limits: smoke casts no shadows on the scene and is not lit by the dome light. Dedacam's depth of field does
-not blur it.
+### Lighting between the effect and the scene
+
+The **key light** is the stage's brightest `DistantLight`. If there is none, the panel's Look section sets a
+direction.
+
+| Effect | Method | Limits |
+|--------|--------|--------|
+| Fire lights geometry | Group the hot cells into a few clusters (four by default). Each drives a `SphereLight` in the session layer, with position, colour and intensity set per frame, so Storm lights the meshes. | Soft and approximate; a few lights stand in for the whole flame. |
+| Smoke shadows geometry | Rebuild each visible surface point from depth, march from it through the smoke to the key light, and darken the pixel. | Darkens the finished pixel, not only the key light's share, so a strength setting is provided. |
+| Geometry shadows smoke | Trace rays from the smoke to the key light against the scene's meshes in Warp (`wp.Mesh`), into a coarse shadow grid. | Loads meshes that are not colliders too, which uses GPU memory. A triangle limit applies, and meshes can be excluded. |
+
+Each has its own on/off switch in Look, and none of them affects the simulation. The lights are written with
+`Usd.EditContext`, so the stage's edit target does not change. They are removed when the simulation is reset or
+the panel closes, and are never saved: the plugin rebuilds them from the cache when a saved effect is reopened.
+
+Known limits: the smoke is not lit by the dome light, and Dedacam's depth of field does not blur it.
 
 ## 8. Files and USD
 
@@ -234,8 +252,8 @@ USD has no NanoVDB field type, so this borrows the OpenVDB one. **Other applicat
 these files.** To make that detectable, each field prim carries `customData` `dedaverse:volumeFormat = "nanovdb"`,
 and the plugin only reads volumes that have it.
 
-**The source stage is never edited.** While working, the domain lives in the session layer, which gives it bounds
-for framing and clipping. Saving writes the sidecar only. Adding it to a shot is the artist's own reference or
+**The source stage is never edited.** While working, the domain and the fire lights live in the session layer. The
+domain gives the effect bounds for framing and clipping. Saving writes the sidecar only. Adding it to a shot is the artist's own reference or
 sublayer.
 
 **Units and axes.** The solver works in metres with Z up. `_usd.py` converts using the stage's `metersPerUnit` and
@@ -245,7 +263,8 @@ sublayer.
 distance field with Warp's mesh queries. Meshes that are not closed get a thickness instead of an inside.
 
 **Export.** PNG sequence, or a flipbook atlas with a chosen grid (such as 8x8), both with alpha and rendered
-through a stage camera or the current view. Colliders can cut holes in the smoke. EXR is offered when the existing
+through a stage camera or the current view. Colliders can cut holes in the smoke. Exports contain only the effect:
+fire light and smoke shadows on the scene appear in the viewport, not in the exported frames. EXR is offered when the existing
 `media` extra is installed.
 
 ## 9. Phases
@@ -257,7 +276,8 @@ Each phase is its own branch and pull request into `main`.
 | 0. Spike | Throwaway test on the real GPU: draw a fixed 128³ sphere in the viewport | The three GPU questions in section 10 have answers |
 | 1. Viewer hook | `ViewerPlugin`, `ViewerContext`, scene renderer callback | A test plugin docks a panel and draws; existing viewer tests pass; start-up time is measured |
 | 2. Smoke | Solver, renderer, panel, box and sphere emitters | Smoke rises live at 128³ behind scene geometry |
-| 3. Fire, meshes and cache | Combustion, mesh emitters and colliders, `.nvdb` cache, sidecar USD | A saved effect reopens and scrubs in the viewer |
+| 3a. Fire, meshes and cache | Combustion, mesh emitters and colliders, `.nvdb` cache, sidecar USD | A saved effect reopens and scrubs in the viewer |
+| 3b. Shared lighting | Fire lights, smoke shadows on geometry, geometry shadows on smoke | A campfire lights the ground around it, and its smoke casts a moving shadow |
 | 4. Export | Image sequence, flipbook, command line | A flipbook imports into a game engine with correct alpha |
 | 5. Later, separate designs | Liquids, sparse domains, `.vdb` export | - |
 
@@ -273,6 +293,7 @@ Each phase is its own branch and pull request into `main`.
   took 1.2 MB with tiles and ZIP. Real smoke will differ.
 - USD accepts time-sampled `.nvdb` paths on an `OpenVDBAsset`.
 - usdview (26.08 source) calls `DrawAxis` after the scene and before the mask and HUD.
+- Storm (26.08 source) does not include volumes in its shadow pass, and does not shadow volumes.
 
 **Not checked; phase 0 must answer these on the RTX 4060:**
 
@@ -284,12 +305,17 @@ Each phase is its own branch and pull request into `main`.
 
 If the answer to 1 is no, the fallback is to render depth for the scene's meshes in Warp.
 
+Phase 3b must also measure what changing the session lights on every frame costs in Storm. If it is too slow, the
+lights update less often than the smoke.
+
 **Tests**
 
 - Solver: divergence falls below a threshold, smoke mass is conserved without dissipation, hot gas rises, nothing
   enters a collider. All at 32³ or smaller on the CPU.
 - Renderer: an empty volume is fully transparent, a uniform volume matches the analytic absorption, depth in front
   hides smoke.
+- Shared lighting: a dense block darkens the points behind it and no others; a mesh between the light and the
+  smoke shadows it; fire clusters keep total brightness; no lights are left in the session layer after a reset.
 - Cache: exact round trip; interrupted saves; missing frames.
 - USD: the source layer's text is unchanged; units and up axis.
 - Hook: a plugin that raises does not stop the viewer; `deda.core` still imports with Warp absent.
@@ -306,7 +332,7 @@ human approval.
 **Proposed here, to confirm:**
 
 1. Games and previz are the main use, so flipbook export is in and film rendering is out.
-2. Smoke and fire come first; liquids get their own design.
+2. Smoke and fire come first; liquids, and effects that push objects, get their own design.
 3. `warp-lang` is added as the optional `sim` extra, and to CI.
 4. The viewer starts importing plugins, through the new `ViewerPlugin` hook.
 5. The spike runs on Ben's machine before phase 1, because the agent workspace has no GPU.
