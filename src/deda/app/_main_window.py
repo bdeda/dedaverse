@@ -30,6 +30,8 @@ except ImportError:
 finally:
     sys.path = sys.path[1:]
 import os
+import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -64,6 +66,29 @@ def _extract_external_references(usd_utils, path):
         sublayers, refs, payloads = [], [], []
         usd_utils.ExtractExternalReferences(path, sublayers, refs, payloads)
         return sublayers, refs, payloads
+
+
+def _quote_for_shell(path: str, windows: bool) -> str:
+    """Return a path quoted for the shell. ``cmd.exe`` knows only double quotes, which a Windows path cannot contain."""
+    return f'"{path}"' if windows else shlex.quote(path)
+
+
+def _split_command(command: str, windows: bool) -> list[str] | None:
+    """Split a command into its arguments, keeping quoted parts together.
+
+    On Windows a backslash separates folders and only double quotes group words. Elsewhere shell rules apply.
+
+    Returns:
+        The arguments, or ``None`` if a quote is not closed.
+    """
+    if windows:
+        if command.count('"') % 2:
+            return None
+        return [part.replace('"', '') for part in re.findall(r'(?:[^\s"]|"[^"]*")+', command)]
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return None
 
 
 def _collect_usd_dependencies(root_file_path):
@@ -1001,7 +1026,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.show_message("Launch failed", str(err), icon=QtWidgets.QSystemTrayIcon.Critical)
             return
         try:
-            safe_arg = shlex.quote(arg)
+            safe_arg = _quote_for_shell(arg, platform.system() == 'Windows')
             subprocess.Popen(f"{command} {safe_arg}", shell=True)  # nosec B602 - command is the user's own app config, arg is quoted
             log.info("Launched app with asset USD path %s: %s", arg, command)
         except Exception as err:
@@ -1059,7 +1084,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """If command is a Python invocation, return (argv_list, use_main_env); else (None, False).
         Running with sys.executable and env=os.environ.copy() ensures PYTHONPATH and venv are inherited.
         """
-        parts = command.split()
+        parts = _split_command(command, platform.system() == 'Windows')
         if not parts:
             return None, False
         first = parts[0].lower()
