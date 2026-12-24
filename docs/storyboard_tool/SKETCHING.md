@@ -7,8 +7,8 @@ Implemented in `src/deda/plugins/storyboard/`. Tests: `tests/test_storyboard_{sk
 - In Dedaverse: add a service named `storyboard` to the project and double-click its tile.
 - On its own: `python -m deda.plugins.storyboard [path/to/SQ010_edit_cut_v001.json]`.
 
-The cut must be in its sequence's `edit` folder. The window does not create cuts yet. Playing and editing them is in
-[PLAYBACK_AND_EDITING.md](PLAYBACK_AND_EDITING.md).
+The cut must be in its sequence's `edit` folder. Making one from a script is in
+[NEW_CUT.md](NEW_CUT.md); playing and editing it is in [PLAYBACK_AND_EDITING.md](PLAYBACK_AND_EDITING.md).
 
 ## Drawing
 
