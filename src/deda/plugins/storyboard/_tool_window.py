@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -31,6 +32,8 @@ from . import _render
 from ._audio import AUDIO_EXTENSIONS, add_audio_clip, import_sound, sound_frames
 from ._edit_panel import EditPanel
 from ._model import (AUDIO_KINDS, STAGE_BEST, STAGES, Cut, CutFormatError, Plate, ShotSpec, StageTake, new_id)
+from ._new_cut import add_plates, import_plate
+from ._new_cut_dialog import NewCutDialog
 from ._playback import Player, PlayRange
 from ._player_view import ClipReader, PlayerView
 from ._revisions import (OutOfDate, import_board_image, keep_take, out_of_date, plate_sketch_path,
@@ -48,6 +51,7 @@ __all__ = ['StoryboardWindow', 'describe_out_of_date']
 log = logging.getLogger(__name__)
 
 _ID = QtCore.Qt.ItemDataRole.UserRole
+_SHOT = _ID + 1
 _LOOPS = ('Play once', 'Loop shot', 'Loop cut')
 _SOUNDS = f'Sounds ({" ".join("*" + ext for ext in AUDIO_EXTENSIONS)})'
 _IMAGES = 'Images (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff)'
@@ -125,6 +129,21 @@ class StoryboardWindow(QtWidgets.QMainWindow):
             event.accept()
         else:
             event.ignore()
+
+    def new_cut(self) -> bool:
+        """Ask for a script, make a rough cut from it and open it.
+
+        Returns:
+            ``False`` if it was cancelled or unsaved work was kept.
+        """
+        if not self._may_discard():
+            return False
+        dialog = NewCutDialog(self._root or _current_project_root(), self)
+        if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return False
+        # Unsaved work was already asked about, and the new cut is on disk.
+        self._forget()
+        return self.open_cut(dialog.path)
 
     def open_cut(self, path: str | Path) -> bool:
         """Open a cut file and show its first plate.
@@ -249,6 +268,27 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._insert(layer)
         self._tools[TOOL_MOVE].trigger()
 
+    def _add_plates(self) -> None:
+        """Choose images and add them to the shot at the playhead, in the order of their names."""
+        shot = shot_at(self._cut, self._playhead).shot
+        sources, _ = QtWidgets.QFileDialog.getOpenFileNames(self, f'Add images to {shot.id}', str(self._root), _IMAGES)
+        if not sources:
+            return
+        cut = self._cut.copy()
+        try:
+            # Check that there is room and that every image can be read before copying any of them.
+            add_plates(self._cut.copy(), shot.id, sources)
+            for source in sources:
+                _render.read_image(source)
+            files = [import_plate(self._root, self._sequence, shot.id, source)
+                     for source in sorted(sources, key=_natural_order)]
+            plates = add_plates(cut, shot.id, files)
+        except (OSError, ValueError) as err:
+            self._fail('Could not add the images', err)
+            return
+        self.apply_edit(cut, f'Added {len(plates)} plate(s) to {shot.id}')
+        self.show_frame(next(item.start for item in shot_ranges(cut) if item.shot.id == shot.id) + plates[0].start)
+
     def _add_sound(self, kind: str) -> None:
         source, _ = QtWidgets.QFileDialog.getOpenFileName(self, f'Add {kind}', str(self._root), _SOUNDS)
         if not source:
@@ -323,7 +363,14 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._shots = QtWidgets.QTreeWidget()
         self._shots.setHeaderHidden(True)
         self._shots.currentItemChanged.connect(self._on_plate_selected)
-        self._shots_dock = self._dock('Shots and plates', self._shots, QtCore.Qt.DockWidgetArea.LeftDockWidgetArea)
+        self._shots.itemClicked.connect(self._on_shot_clicked)
+        self._add_plates_button = _button('Add images...', self._add_plates)
+        self._add_plates_button.setToolTip('Add existing images as plates to the shot at the playhead')
+        body = QtWidgets.QWidget()
+        column = QtWidgets.QVBoxLayout(body)
+        column.addWidget(self._shots, 1)
+        column.addWidget(self._add_plates_button)
+        self._shots_dock = self._dock('Shots and plates', body, QtCore.Qt.DockWidgetArea.LeftDockWidgetArea)
 
     def _build_timeline_dock(self) -> None:
         body = QtWidgets.QWidget()
@@ -374,6 +421,7 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         toolbar = self.addToolBar('Storyboard')
         toolbar.setMovable(False)
         keys = QtGui.QKeySequence.StandardKey
+        self._action(toolbar, 'New cut...', self.new_cut, keys.New).setToolTip('Start a cut from a script')
         self._action(toolbar, 'Open cut...', self._choose_cut, keys.Open)
         self._save_cut_action = self._action(toolbar, 'Save cut version', self.save_cut, keys.Save)
         self._undo_cut_action = self._action(toolbar, 'Undo cut change', self.undo_cut)
@@ -486,6 +534,8 @@ class StoryboardWindow(QtWidgets.QMainWindow):
             stale = any(out_of_date(shot, take) for take in _takes(shot))
             top = QtWidgets.QTreeWidgetItem([shot.id + (' - out of date' if stale else '')])
             top.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled)
+            top.setData(0, _SHOT, shot.id)
+            top.setToolTip(0, shot.description)
             self._shots.addTopLevelItem(top)
             for number, plate in enumerate(sorted(shot.plates, key=lambda item: item.start), 1):
                 edited = plate.id in self._sketches and self._sketches[plate.id].can_undo
@@ -614,6 +664,14 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         if kind in ('shot', 'audio'):
             self._edit_dock.raise_()
 
+    def _on_shot_clicked(self, item: QtWidgets.QTreeWidgetItem, _column: int = 0) -> None:
+        """Go to the start of a shot."""
+        start = next((covered.start for covered in shot_ranges(self._cut) if covered.shot.id == item.data(0, _SHOT)),
+                     None)
+        if start is not None:
+            self.player.stop()
+            self.show_frame(start)
+
     def _on_sound_failed(self, file: str, problem: str) -> None:
         if self._adding.pop(file, None) is not None:
             self._fail('Could not add the sound', ValueError(f'{Path(file).name}: {problem}'))
@@ -662,6 +720,7 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._play.setText('Stop' if self.player.playing else 'Play')
         for control in (self._play, self._stage, self._add_sound_button, self._fit):
             control.setEnabled(self._cut is not None)
+        self._add_plates_button.setEnabled(self._cut is not None and self._cut.duration > 0)
         self._save_cut_action.setEnabled(self._cut_changed)
         self._undo_cut_action.setEnabled(self._cut_history.can_undo)
         for control in (self._add_sketch, self._add_image_button, self._opacity):
@@ -787,6 +846,8 @@ class StoryboardWindow(QtWidgets.QMainWindow):
         self._playhead = frame
         self.timeline.set_playhead(frame)
         self._edit.set_playhead(frame)
+        covered = shot_at(self._cut, frame)
+        self._add_plates_button.setText(f'Add images to {covered.shot.id}...' if covered else 'Add images...')
         fps = self._cut.fps
         self._time.setText(f'{frames_to_timecode(frame, fps)} / {frames_to_timecode(self._cut.duration, fps)}')
 
@@ -858,6 +919,12 @@ def _current_project_root() -> Path | None:
     """Return the root of the project open in Dedaverse, or ``None``."""
     project = LayeredConfig.instance().current_project
     return Path(project.rootdir) if project is not None and project.rootdir else None
+
+
+def _natural_order(path: str) -> list[tuple[int, int, str]]:
+    """Return a sort key that puts ``board_2`` before ``board_10``."""
+    parts = re.split(r'(\d+)', Path(path).name.lower())
+    return [(0, int(part), '') if part.isdecimal() else (1, 0, part) for part in parts]
 
 
 def _project_root_for(path: Path) -> Path | None:

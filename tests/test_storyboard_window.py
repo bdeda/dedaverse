@@ -17,6 +17,9 @@
 # ###################################################################################
 """Tests for the Storyboard Studio renderer, canvas, window and plugin (offscreen)."""
 import importlib
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -657,6 +660,13 @@ class TestProjectRoot:
             root = _tool_window._project_root_for(tmp_path / 'Sequences' / 'x.json')
             assert (root == tmp_path) if expected else root is None
             assert _tool_window._project_root_for(tmp_path.parent / 'x.json') is None
+
+    def test_works_without_the_dedaverse_window(self, tmp_path):
+        script = ('from deda.plugins.storyboard import _tool_window\n'
+                  'print("root", _tool_window._current_project_root())')
+        env = {**os.environ, 'HOME': str(tmp_path), 'USERPROFILE': str(tmp_path)}
+        done = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True, check=False)
+        assert done.returncode == 0 and 'root None' in done.stdout, done.stderr
 
 
 class TestPlugin:

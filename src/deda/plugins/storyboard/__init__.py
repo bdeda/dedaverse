@@ -18,10 +18,10 @@
 """Storyboard Studio core: script to storyboard to blockout to final video, on one timeline.
 
 The core modules (``_model``, ``_timeline``, ``_timeline_edit``, ``_audio``, ``_script``, ``_store``, ``_sketch``,
-``_revisions``) do not use Qt. The window (``_tool_window``) is imported only when the tool is launched. It plays and
-edits a cut with scratch sound, lets you sketch over its plates in layers, publishes the result as a new plate version
-and shows which blockouts and takes that leaves out of date. Agents, blockout and generation arrive in later phases of
-``docs/storyboard_tool/PLAN.md``.
+``_revisions``, ``_new_cut``) do not use Qt. The window (``_tool_window``) is imported only when the tool is launched.
+It starts a cut from a script, plays and edits it with scratch sound, lets you sketch over its plates in layers,
+publishes the result as a new plate version and shows which blockouts and takes that leaves out of date. Agents,
+blockout and generation arrive in later phases of ``docs/storyboard_tool/PLAN.md``.
 
 To launch it from Dedaverse, add a service named ``storyboard`` to the project and double-click it. To launch it on
 its own, run ``python -m deda.plugins.storyboard [cut.json]``.
@@ -34,6 +34,8 @@ from ._audio import *  # noqa: F401,F403
 from ._audio import __all__ as _audio_all
 from ._model import *  # noqa: F401,F403
 from ._model import __all__ as _model_all
+from ._new_cut import *  # noqa: F401,F403
+from ._new_cut import __all__ as _new_cut_all
 from ._revisions import *  # noqa: F401,F403
 from ._revisions import __all__ as _revisions_all
 from ._script import *  # noqa: F401,F403
@@ -47,11 +49,11 @@ from ._timeline import __all__ as _timeline_all
 from ._timeline_edit import *  # noqa: F401,F403
 from ._timeline_edit import __all__ as _timeline_edit_all
 
-__version__ = '0.3.0'
+__version__ = '0.4.0'
 __vendor__ = 'Deda'
 
-__all__ = sorted({'StoryboardTool', *_audio_all, *_model_all, *_revisions_all, *_script_all, *_sketch_all,
-                  *_store_all, *_timeline_all, *_timeline_edit_all})
+__all__ = sorted({'StoryboardTool', *_audio_all, *_model_all, *_new_cut_all, *_revisions_all, *_script_all,
+                  *_sketch_all, *_store_all, *_timeline_all, *_timeline_edit_all})
 
 log = logging.getLogger(__name__)
 

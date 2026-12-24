@@ -93,11 +93,19 @@ def edit_impact(before: Cut, after: Cut) -> EditImpact:
     return EditImpact(stale, moved, after.duration - before.duration)
 
 
-def import_board_image(project_root: str | Path, sequence_prim: str, shot_id: str, source: str | Path) -> str:
-    """Return the project-relative path of an image to use as a sketch layer, copying it in if it is outside.
+def import_board_image(project_root: str | Path, sequence_prim: str, shot_id: str, source: str | Path,
+                       descriptor: str = '') -> str:
+    """Return the project-relative path of an image to use in a shot, copying it in if it is outside.
 
     An image already inside the project is used where it is. Any other is copied to the shot's ``boards`` folder as
-    ``<shot>_boards_ref-<name>_v###.<ext>``, so the sketch does not depend on a file elsewhere.
+    ``<shot>_boards_<descriptor>_v###.<ext>``, so the shot does not depend on a file elsewhere.
+
+    Args:
+        project_root: The project's root directory.
+        sequence_prim: Prim path of the sequence, e.g. ``/Sequences/SQ010``.
+        shot_id: The shot.
+        source: The image.
+        descriptor: Name for a copy. By default ``ref-`` and the file's own name, for a sketch layer.
 
     Raises:
         ValueError: If the shot's path or the file's extension is not valid.
@@ -109,7 +117,7 @@ def import_board_image(project_root: str | Path, sequence_prim: str, shot_id: st
     except ValueError:
         pass
     folder = content_dir(project_root, shot_prim_path(sequence_prim, shot_id), 'boards')
-    descriptor = 'ref-' + (_NOT_NAME.sub('-', path.stem).strip('-_') or 'image')
+    descriptor = descriptor or 'ref-' + (_NOT_NAME.sub('-', path.stem).strip('-_') or 'image')
     ext = path.suffix[1:].lower()
     taken = list_versions(folder, shot_id, 'boards', descriptor, ext)
     data = path.read_bytes()

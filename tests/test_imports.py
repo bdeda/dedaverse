@@ -149,6 +149,8 @@ def _import_deda_plugins() -> None:
     import deda.plugins.storyboard._edit_panel  # noqa: F401
     import deda.plugins.storyboard._model  # noqa: F401
     import deda.plugins.storyboard._multimedia  # noqa: F401
+    import deda.plugins.storyboard._new_cut  # noqa: F401
+    import deda.plugins.storyboard._new_cut_dialog  # noqa: F401
     import deda.plugins.storyboard._playback  # noqa: F401
     import deda.plugins.storyboard._player_view  # noqa: F401
     import deda.plugins.storyboard._render  # noqa: F401
