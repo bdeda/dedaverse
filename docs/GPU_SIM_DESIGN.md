@@ -88,6 +88,8 @@ This is the only change to existing code. It is generic, so other tools can use 
 | `set_frame_range(first, last)` | Extend the timeline to the cached range |
 | `add_dock(widget, title, area)` | Dock a panel; adds its show/hide item to a new **Plugins** menu |
 | `add_scene_renderer(callback)` | Draw after the scene and before the mask and HUD |
+| `add_pointer_handler(handler)` | Offer mouse press, move and release to a plugin before picking; it returns True to claim a drag |
+| `camera_ray(x, y)` | The world-space ray under a viewport pixel, for hit-testing handles |
 | `stop_playback()`, `request_redraw()`, `show_message(text)` | Small services |
 | `content_root` | Where to write output for the open entity, or None |
 
@@ -97,6 +99,8 @@ This is the only change to existing code. It is generic, so other tools can use 
   loaded, so no main app menu items appear. A plugin that fails to attach is logged and skipped.
 - `_StageView.DrawAxis` calls the scene renderers. Each runs in a try/except, with the OpenGL state it changes
   saved and restored. After an error that renderer is switched off and the message goes to the status bar.
+- `_StageView`'s mouse events ask the pointer handlers after annotation mode and before the usdview base class.
+  Alt and Meta drags always go to the camera and are never offered.
 - `closeEvent` detaches plugins before `closeRenderer()`.
 
 Importing the plugins adds to viewer start-up time. Phase 1 measures it. If it is noticeable, the viewer should
@@ -108,7 +112,8 @@ import only plugins that declare themselves viewer plugins.
 src/deda/plugins/gpu_sim/
 ├── __init__.py     # registers GpuSimPlugin; imports nothing heavy
 ├── __main__.py     # headless: simulate and export from the command line
-├── _settings.py    # dataclasses: domain, emitter, collider, solver, look
+├── _settings.py    # dataclasses: grid, emitter, collider, solver, look
+├── _grid.py        # grid arithmetic: rounding, cell counts, memory, resizing; plain Python
 ├── _backend.py     # finds Warp and a device; explains what is missing
 ├── _solver.py      # Warp kernels and the step function
 ├── _raymarch.py    # Warp volume renderer: camera + depth in, RGBA out
@@ -117,6 +122,8 @@ src/deda/plugins/gpu_sim/
 ├── _export.py      # image sequence and flipbook atlas
 ├── _composite.py   # OpenGL: resolve depth, upload and draw the image
 ├── _controller.py  # play state, stepping, cache; no widgets
+├── _grid_panel.py  # the Grid section of the dock
+├── _grid_tool.py   # viewport box, handles and slice
 └── _panel.py       # the dock
 ```
 
@@ -137,12 +144,12 @@ shows the install command. Without an NVIDIA GPU it says so and disables Simulat
 │ ┌──────────────────────────────┐ ┌ Simulation ───────────────┐ │
 │ │                              │ │ [Simulate] [Reset]        │ │
 │ │     existing 3D viewport     │ │ Preset     [Campfire   v] │ │
-│ │     scene + smoke and fire   │ │ Resolution [128|192|256]  │ │
-│ │     + domain box             │ │ > Domain                  │ │
+│ │     scene + smoke and fire   │ │ > Grid     200x304x200    │ │
+│ │     + grid box               │ │                           │ │
 │ │                              │ │ > Emitters   [+ selected] │ │
 │ │                              │ │ > Colliders  [+ selected] │ │
 │ │                              │ │ > Motion, Fire, Look      │ │
-│ │                              │ │ Cached 1-86, GPU 1.6 GB   │ │
+│ │                              │ │ Cached 1-86, GPU 1.1 GB   │ │
 │ └──────────────────────────────┘ │ [Save cache] [Export...]  │ │
 │ [>] [■] ─────────|────────── 86  └───────────────────────────┘ │
 └────────────────────────────────────────────────────────────────┘
@@ -151,12 +158,113 @@ shows the install command. Without an NVIDIA GPU it says so and disables Simulat
 - **Simulate** steps forward from the last cached frame and moves the playbar with it. Pressing it again pauses.
 - **Play** on the playbar replays cached frames. It never simulates.
 - Scrubbing past the cached range shows the scene without smoke.
-- Changing a simulation setting marks the cache out of date; Reset clears it. Changing a **Look** setting only
-  redraws.
+- Changing a simulation setting marks the cache out of date; Reset clears it. Grid changes are held as a draft
+  instead (see below). Changing a **Look** setting only redraws.
 - Opening another stage stops the simulation, and asks first if there are unsaved frames.
 - The viewer has no persistent selection today, so "+ selected" opens a picker listing the stage's meshes, as the
   UV editor does.
 - In 2D and A|B compare modes the panel is disabled.
+
+### Editing the simulation grid
+
+The grid is the box the effect lives in, split into cubic cells called voxels. Artists edit it in the **Grid**
+section of the panel or by dragging the box in the viewport. Both edit the same values and stay in step.
+
+```
+┌ v Grid ────────────────────────────────────┐
+│ [Edit in viewport]  [Fit to objects]       │
+│                                            │
+│ Center       X [ 0.00] Y [ 3.04] Z [ 0.00] │
+│ Size (m)     X [ 4.00] Y [ 6.08] Z [ 4.00] │
+│ Voxel size     [0.020]  [Coarser] [Finer]  │
+│ When resizing  (•) Keep voxel size         │
+│                ( ) Keep cell count         │
+│                                            │
+│ Cells        200 x 304 x 200 = 12.2 M      │
+│ GPU memory   [#####-----] 1.1 of 6.2 GB    │
+│                                            │
+│ > Sides      Bottom: Ground, others open   │
+│ > Display    [x] Box  [ ] Voxels  [ ] Slice│
+│                                            │
+│ ! 86 cached frames use the old grid        │
+│              [Revert]  [Apply and reset]   │
+└────────────────────────────────────────────┘
+```
+
+**Properties**
+
+| Property | Control | Rules |
+|----------|---------|-------|
+| Center | Three number fields; drag the box | World position, in stage units |
+| Size | Three number fields; drag a face | Rounded **up** so each axis is a multiple of 8 cells. The field then shows the real size. |
+| Voxel size | Number field; Coarser and Finer step by 1.25x | Voxels are always cubes. Smaller gives more detail and costs more memory and time. |
+| When resizing | Keep voxel size (default), or keep cell count | Keep voxel size adds or removes cells. Keep cell count scales the voxels, so all three axes scale together. |
+| Sides | Per side: Open, Wall or Ground | Open lets smoke leave. Wall blocks it with free slip. Ground blocks it with friction. By default the bottom is Ground and the rest are Open. |
+| Cells, GPU memory | Read-only, updated while typing or dragging | Memory is an estimate against free memory; it turns red when it will not fit. |
+
+Multiples of 8 suit both the multigrid pressure solver and NanoVDB's 8³ tiles.
+
+- Fields show the stage's own units and axes, so "Bottom" follows the stage's up axis.
+- **Fit to objects** sets the box around the chosen emitters and colliders over the playbar range, plus a margin and
+  extra height for rising smoke. Large colliders such as a ground plane are clipped to the area around the emitters.
+- **Presets** set voxel size relative to the box, and never move or resize a box the artist has edited.
+- The box stays aligned with the world axes and does not move during a simulation.
+
+**In the viewport**
+
+Handles appear only while **Edit in viewport** is on:
+
+```
+          ┌───────■───────┐
+         ╱       ╱        ╱│      ■  drag a face: resize from that side;
+        ┌───────┴───────┐  │         the opposite side stays put
+        │               │  │      ✥  drag the centre: move along the view plane,
+        ■       ✥       │  ■         or along one axis using its arrow
+        │               │  │      Shift: resize both sides equally
+        │               │  ╱      Ctrl:  snap to whole voxels
+        └───────■───────┘ ╱       Esc:   cancel the drag
+          4.00 x 6.08 x 4.00 m, 12.2 M cells
+```
+
+- A face lights up under the cursor before it can be dragged. The size and cell count follow the drag.
+- Alt-drag still moves the camera. Annotation mode takes priority and turns the handles off.
+- Handles keep a constant size on screen. They draw over the scene, so they stay reachable inside geometry; the box
+  outline itself is hidden by geometry in front of it.
+- **Voxels** draws the cell pattern on the box's faces, thinned out when the cells get too small to see.
+- **Slice** shows one plane through the grid, coloured by density, temperature or speed, with a slider for its
+  position. It is the quickest way to check whether an emitter or collider has enough cells.
+
+**Changing the grid after simulating**
+
+A different grid cannot reuse old frames, so an edit must never throw them away silently:
+
+- **Nothing cached:** edits take effect at once.
+- **Frames cached:** edits become a draft. The simulated grid keeps its solid outline and its frames keep playing;
+  the draft is drawn dashed. **Apply and reset** clears the frames and uses the draft. **Revert** drops the draft.
+- Simulate is disabled while there is a draft, so frames from two grids never mix.
+- **Apply and reset** asks first if the frames have not been saved. Saved caches on disk are not deleted.
+- While a simulation is running, the Grid section is read-only until it is paused.
+
+**Checks**
+
+| Problem | Response |
+|---------|----------|
+| Zero, negative or non-numeric value | The field returns to its last good value |
+| Estimated memory is over what is free | Apply and Simulate are disabled, with a **Use 0.025** button giving the finest voxel size that fits |
+| An emitter is completely outside the box | Warning naming the emitter; Simulate still works |
+| An emitter or collider is thinner than 3 voxels | Warning that it may be missed, with the voxel size it needs |
+
+**Undo.** The viewer has no undo today. The panel gets its own `QUndoStack` covering grid edits, with one entry per
+drag or typed value. Ctrl+Z and Ctrl+Y work while the panel or the grid tool has focus. Undo does not bring back
+cleared frames. If the undo stack planned in [Mesh and UV editing](MESH_EDITING_DESIGN.md) arrives first, use that.
+
+**Where the values live.** Grid settings are `dedaverse:sim:*` attributes on the domain prim, in the session layer
+while working and in the sidecar once saved. The manifest records the grid each cache was made with, so a mismatch
+is detected on opening. Field values are kept as typed; rounding happens in `_grid.py`, which the panel, the
+viewport tool and the command line all share.
+
+**Not included:** rotated boxes, a box that follows a moving object, a grid that grows with the smoke, and
+different voxel sizes per axis.
 
 ## 6. Solver
 
@@ -274,8 +382,9 @@ Each phase is its own branch and pull request into `main`.
 | Phase | Delivers | Done when |
 |-------|----------|-----------|
 | 0. Spike | Throwaway test on the real GPU: draw a fixed 128³ sphere in the viewport | The three GPU questions in section 10 have answers |
-| 1. Viewer hook | `ViewerPlugin`, `ViewerContext`, scene renderer callback | A test plugin docks a panel and draws; existing viewer tests pass; start-up time is measured |
-| 2. Smoke | Solver, renderer, panel, box and sphere emitters | Smoke rises live at 128³ behind scene geometry |
+| 1. Viewer hook | `ViewerPlugin`, `ViewerContext`, scene renderer and pointer callbacks | A test plugin docks a panel, draws and claims a drag; existing viewer tests pass; start-up time is measured |
+| 2a. Smoke | Solver, renderer, panel with the Grid fields and box outline, box and sphere emitters | Smoke rises live at 128³ among scene geometry |
+| 2b. Grid editing | Viewport handles, draft and apply, slice and voxel display, undo | An artist can refit and refine the grid without typing, and never loses frames by accident |
 | 3a. Fire, meshes and cache | Combustion, mesh emitters and colliders, `.nvdb` cache, sidecar USD | A saved effect reopens and scrubs in the viewer |
 | 3b. Shared lighting | Fire lights, smoke shadows on geometry, geometry shadows on smoke | A campfire lights the ground around it, and its smoke casts a moving shadow |
 | 4. Export | Image sequence, flipbook, command line | A flipbook imports into a game engine with correct alpha |
@@ -314,6 +423,9 @@ lights update less often than the smoke.
   enters a collider. All at 32³ or smaller on the CPU.
 - Renderer: an empty volume is fully transparent, a uniform volume matches the analytic absorption, depth in front
   hides smoke.
+- Grid: rounding to 8 cells, both resize modes, memory estimates, the suggested voxel size, and fitting to objects,
+  all as plain functions. Drafts keep cached frames until applied. Handle hit-testing and drags use made-up camera
+  rays, so they need no viewport.
 - Shared lighting: a dense block darkens the points behind it and no others; a mesh between the light and the
   smoke shadows it; fire clusters keep total brightness; no lights are left in the session layer after a reset.
 - Cache: exact round trip; interrupted saves; missing frames.
@@ -332,7 +444,8 @@ human approval.
 **Proposed here, to confirm:**
 
 1. Games and previz are the main use, so flipbook export is in and film rendering is out.
-2. Smoke and fire come first; liquids, and effects that push objects, get their own design.
-3. `warp-lang` is added as the optional `sim` extra, and to CI.
-4. The viewer starts importing plugins, through the new `ViewerPlugin` hook.
-5. The spike runs on Ben's machine before phase 1, because the agent workspace has no GPU.
+2. Grid edits made after simulating are drafts until applied, and the box cannot be rotated or animated at first.
+3. Smoke and fire come first; liquids, and effects that push objects, get their own design.
+4. `warp-lang` is added as the optional `sim` extra, and to CI.
+5. The viewer starts importing plugins, through the new `ViewerPlugin` hook.
+6. The spike runs on Ben's machine before phase 1, because the agent workspace has no GPU.
