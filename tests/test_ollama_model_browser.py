@@ -180,7 +180,7 @@ class TestListing:
         assert texts(dialog)[0] == 'LLaVA ✓ (Installed)' and 'Moondream' in texts(dialog)
 
     def test_categories_without_models_are_empty(self, make_dialog):
-        dialog = make_dialog(category='image_gen')
+        dialog = make_dialog(category='unknown')
         assert texts(dialog) == [] and dialog._name_label.text() == '' and not dialog._download_btn.isEnabled()
 
     def test_a_failing_model_listing_is_survived(self, make_dialog):
@@ -230,7 +230,7 @@ class TestDownloading:
         assert dialog._downloading_models == set() and dialog._download_thread is None
 
     def test_nothing_to_download_when_nothing_is_selected_or_installed(self, make_dialog):
-        make_dialog(category='image_gen')._on_download_clicked()
+        make_dialog(category='unknown')._on_download_clicked()
         installed = make_dialog(FakeApi(installed=['llama3.2']), 'text')
         installed._on_download_clicked()
         busy = make_dialog(category='text')
