@@ -252,6 +252,8 @@ class ProjectConfig:
         plugins: List of plugin configurations.
         services: List of service names.
         apps: List of application configurations (exposed in Apps panel).
+        validation_profile: Name of the ``deda.core.validate`` profile (``unreal``, ``unity``,
+            ``godot`` or ``render``) assets are checked against; None means the default (``unreal``).
     """
 
     name: str
@@ -273,6 +275,8 @@ class ProjectConfig:
     services: list[ServiceConfig] = field(default_factory=list)
 
     apps: list[AppConfig] = field(default_factory=list)
+
+    validation_profile: str | None = None
 
     def __post_init__(self) -> None:
         """Set prim_name from name if unset; add default Dedaverse viewer app when apps empty."""

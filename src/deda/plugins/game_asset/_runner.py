@@ -27,6 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from deda.core.finder import BLENDER_ENV_VAR, find_blender
+from deda.core.validate import validate
 
 from ._options import SOURCE_SUFFIXES, OptimizeError, OptimizeOptions, OptimizeResult
 
@@ -83,6 +84,7 @@ def optimize(source: Path, output_dir: Path | None = None, options: OptimizeOpti
     if blender is None:
         raise OptimizeError(f'Blender was not found; install it or set {BLENDER_ENV_VAR} to blender(.exe)')
     output_dir = Path(output_dir) if output_dir else default_output_dir(source)
+    validation = _validate_source(source) if options.validate_source else {}
 
     with tempfile.TemporaryDirectory(prefix='deda_game_asset_') as tmp:
         job_file = Path(tmp) / 'job.json'
@@ -98,10 +100,25 @@ def optimize(source: Path, output_dir: Path | None = None, options: OptimizeOpti
     if 'error' in payload:
         log.debug('Blender job traceback:\n%s', payload.get('traceback', ''))
         raise OptimizeError(payload['error'])
-    return OptimizeResult.from_dict(payload)
+    result = OptimizeResult.from_dict(payload)
+    if validation:
+        _attach_validation(result, validation)
+    return result
 
 
 # --- Internal -------------------------------------------------------------------------
+
+
+def _attach_validation(result: OptimizeResult, validation: dict) -> None:
+    """Add the source validation report to the result and to its JSON report file."""
+    result.validation = validation
+    counts = validation.get('counts', {})
+    if counts.get('error') or counts.get('warning'):
+        result.warnings.append(f'source validation: {counts.get("error", 0)} errors, '
+                               f'{counts.get("warning", 0)} warnings')
+    report = Path(result.report) if result.report else None
+    if report and report.is_file():
+        report.write_text(json.dumps(result.to_dict(), indent=1), encoding='utf-8')
 
 def _run_blender(command: list[str], on_output: Callable[[str], None] | None) -> tuple[int, list[str]]:
     """Run ``command``, forwarding output lines; return the exit code and the last lines printed."""
@@ -116,3 +133,20 @@ def _run_blender(command: list[str], on_output: Callable[[str], None] | None) ->
                 on_output(line)
         code = proc.wait()
     return code, tail
+
+
+def _validate_source(source: Path) -> dict:
+    """Run deda.core.validate on a USD source and log the summary; other formats are not checked.
+
+    Returns:
+        The report as a dict, or ``{}`` when the source is not USD or could not be opened.
+    """
+    if source.suffix.lower() not in ('.usd', '.usda', '.usdc', '.usdz'):
+        return {}
+    try:
+        report = validate(source)
+    except ValueError as err:
+        log.warning('Source not validated: could not validate %s: %s', source, err)
+        return {}
+    log.log(logging.INFO if report.ok(strict=True) else logging.WARNING, 'Source validation:\n%s', report.summary())
+    return report.to_dict()
