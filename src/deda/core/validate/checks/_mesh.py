@@ -557,9 +557,12 @@ def _representatives(mesh: UsdGeom.Mesh, md: MeshData, ctx: CheckContext) -> np.
             return None  # mesh.primvar_size reports it
         columns.append(np.round(values.astype(np.float64).reshape(md.num_points, -1), 6))
     for attr in (mesh.GetVelocitiesAttr(), mesh.GetAccelerationsAttr()):
-        values = np.asarray(read_attr(attr) if attr.HasAuthoredValue() else [], np.float64).reshape(-1, 3)
-        if len(values) == md.num_points:
-            columns.append(np.round(values, 6))
+        if not attr.HasAuthoredValue():
+            continue
+        values = np.asarray(read_attr(attr), np.float64).reshape(-1, 3)
+        if len(values) != md.num_points:
+            return None
+        columns.append(values)
     _, inverse = np.unique(np.concatenate(columns, axis=1), axis=0, return_inverse=True)
     inverse = inverse.ravel()
     lowest = np.full(inverse.max() + 1, md.num_points)

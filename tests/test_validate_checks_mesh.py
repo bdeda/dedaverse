@@ -451,6 +451,20 @@ class TestSubdivisionScheme:
 
 
 class TestCopilotReviewMesh:
+    def test_duplicate_vertices_preserve_small_motion_differences(self):
+        for name in ('velocities', 'accelerations'):
+            stage, mesh = two_triangle_stage(seam=False)
+            values = [Gf.Vec3f(0, 0, 0)] * 6
+            values[3] = values[4] = Gf.Vec3f(1e-8, 0, 0)
+            mesh.GetPrim().GetAttribute(name).Set(values)
+            assert _issues(stage, 'mesh.duplicate_vertices') == []
+
+    def test_duplicate_vertices_ignore_malformed_motion(self):
+        for name in ('velocities', 'accelerations'):
+            stage, mesh = two_triangle_stage(seam=False)
+            mesh.GetPrim().GetAttribute(name).Set([Gf.Vec3f(0, 0, 0)] * 5)
+            assert _issues(stage, 'mesh.duplicate_vertices') == []
+
     def test_normals_compute_skips_time_sampled_topology(self, caplog):
         stage = clean_mesh_stage()
         mesh = _cube(stage)

@@ -86,7 +86,8 @@ def _check_usage(paths: tuple[Path, ...], do_repair: bool, output: Path | None, 
         assets = list(paths)
         if do_repair:
             assets += [output] if output else [default_repair_output(p) for p in paths]
-        if json_path.resolve() in {a.resolve() for a in assets}:
+        if any(json_path.resolve() == a.resolve()
+               or (json_path.exists() and a.exists() and json_path.samefile(a)) for a in assets):
             _fail(f'--json {json_path} would overwrite an asset')
 
 

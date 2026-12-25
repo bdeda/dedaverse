@@ -175,6 +175,18 @@ class TestCopilotReview:
                 remove_unused_points(mesh)
             assert len(_get(mesh, 'points')) == 9
 
+    @pytest.mark.parametrize('name', ['cornerIndices', 'creaseIndices'])
+    def test_point_edits_refuse_animated_subdivision_indices(self, name):
+        _, mesh = strip_stage()
+        attr = mesh.GetPrim().GetAttribute(name)
+        attr.Set([])
+        attr.Set([6, 7], 1.0)
+        mesh.GetPointsAttr().Set(list(mesh.GetPointsAttr().Get()) + [Gf.Vec3f(9, 9, 9)])
+        before = _get(mesh, 'points').tolist()
+        with pytest.raises(EditRefusedError):
+            remove_unused_points(mesh)
+        assert _get(mesh, 'points').tolist() == before
+
     def test_weld_refuses_animated_values_of_indexed_vertex_primvar(self):
         _, mesh = strip_stage()
         col = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar('col', Sdf.ValueTypeNames.Color3fArray, 'vertex')

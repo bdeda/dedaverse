@@ -130,6 +130,21 @@ class TestValidateCommand:
         assert not repaired.exists()
         assert _run(broken, '--repair', '--output', tmp_path / 'o.usda', '--json', tmp_path / 'o.usda').exit_code == 2
 
+    def test_json_cannot_overwrite_hard_linked_asset(self, broken, tmp_path):
+        link = tmp_path / 'report.json'
+        link.hardlink_to(broken)
+        before = broken.read_bytes()
+        assert _run(broken, '--json', link).exit_code == 2
+        assert broken.read_bytes() == before
+
+    def test_json_cannot_overwrite_hard_linked_repair_output(self, broken, tmp_path):
+        repaired = tmp_path / 'broken.repaired.usda'
+        repaired.write_text('existing')
+        link = tmp_path / 'report.json'
+        link.hardlink_to(repaired)
+        assert _run(broken, '--repair', '--overwrite', '--json', link).exit_code == 2
+        assert repaired.read_text() == 'existing'
+
     def test_usage_errors(self, clean, broken, tmp_path):
         assert _run(clean, broken, '--repair', '--output', tmp_path / 'x.usda').exit_code == 2
         assert _run(clean, '--overwrite').exit_code == 2

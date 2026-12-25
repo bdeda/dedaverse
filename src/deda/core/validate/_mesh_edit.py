@@ -185,7 +185,8 @@ def _refuse_point_edit(mesh: UsdGeom.Mesh) -> tuple[list[PrimvarData], list[Usd.
     if binding.GetBlendShapeTargetsRel().GetTargets() or binding.GetBlendShapesAttr().HasAuthoredValue():
         raise EditRefusedError(f'{mesh.GetPath()}: has blend shapes (offsets are indexed by point); not editing '
                                'points')
-    if any(len(attr.Get() or []) for attr in (mesh.GetCornerIndicesAttr(), mesh.GetCreaseIndicesAttr())):
+    if any(is_time_sampled(attr) or len(attr.Get() or [])
+           for attr in (mesh.GetCornerIndicesAttr(), mesh.GetCreaseIndicesAttr())):
         raise EditRefusedError(f'{mesh.GetPath()}: has subdivision corners or creases (indexed by point); not '
                                'editing points')
     per_point = [p for p in mesh_primvars(mesh)
