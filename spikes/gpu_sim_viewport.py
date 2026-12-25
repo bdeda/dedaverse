@@ -22,8 +22,9 @@ Run from a checkout, with a USD build that has usdview and with ``pip install wa
     python spikes/gpu_sim_viewport.py
 
 A window opens for a few seconds. The last line on stdout is one JSON object, also saved as ``spike.json`` beside
-``spike.png`` in the current directory. Everything else goes to stderr. A failed probe is ``false`` or ``null`` in the
-JSON, with its reason in ``errors``. ``--allow-cpu`` checks the logic without an NVIDIA GPU, on much smaller grids.
+``spike.png`` in the current directory, replacing any there. Everything else goes to stderr. ``false`` means a probe
+was tried and failed, ``null`` that there is no result, and ``errors`` says why. ``--allow-cpu`` checks the logic
+without an NVIDIA GPU, on much smaller grids.
 
 The probes run in three child processes (viewport, 128 solver, 256 solver), so a crash, hang or lack of memory in one
 cannot take the others or the JSON with it.
@@ -48,6 +49,8 @@ REQUIRED_KEYS = ('depth_min', 'depth_max', 'depth_blit_ok', 'gl_interop_ok', 'gl
                  'ms_raymarch_128', 'ms_step_128', 'ms_step_256', 'ms_pressure_256', 'peak_gpu_gb')
 CG_ITERATIONS = 40
 CUBE_HALF = 1.0  # UsdGeom.Cube is 2 units wide by default
+DEPTH_TOLERANCE = 0.02  # scene units; the cube is 2 wide
+FAULT = os.environ.get('GPU_SIM_SPIKE_FAULT', '')  # testing only: 'blit' or 'zero_depth' breaks the depth on purpose
 PAINTS_PER_MODE = 12
 SOLVER_STEPS = 100
 SOLVER_LOOP_SECONDS = 150.0  # stop a very slow solver early and report how many steps were timed
@@ -76,6 +79,9 @@ class Overlay:
         self.device = device
         self.mode = 'copy'  # 'interop' or 'copy'
         self.verify = False
+        self.fake_depth = False  # use a depth of all 1.0, because the scene's could not be read
+        self.allocated_fake = False
+        self.register_failed = False
         self.paints = 0
         self.depth = None  # numpy, bottom row first
         self.image = None
@@ -146,26 +152,57 @@ class Overlay:
             RuntimeError: If OpenGL and CUDA cannot share them, for example because they run on different GPUs.
         """
         import warp as wp
+        self.register_failed = True
         self.registered = {
             'depth_pbo': wp.RegisteredGLBuffer(self.gl_objects['depth_pbo'], self.device,
                                                wp.RegisteredGLBuffer.READ_ONLY, fallback_to_copy=False),
             'image_pbo': wp.RegisteredGLBuffer(self.gl_objects['image_pbo'], self.device,
                                                wp.RegisteredGLBuffer.WRITE_DISCARD, fallback_to_copy=False),
         }
+        self.register_failed = False
 
     def _allocate(self, bound_fbo: int) -> None:
         """Create the resolve framebuffer in the same depth format as the widget's, or the blit is an error."""
         from OpenGL import GL
         info = _depth_attachment(bound_fbo)
         size = info.pop('size', None) or (self.viewport[0] + self.viewport[2], self.viewport[1] + self.viewport[3])
-        if size == self.size:
+        if size == self.size and self.allocated_fake == self.fake_depth:
             return
         self.close()
         self.report.values.update(framebuffer_id=bound_fbo, framebuffer_size=list(size), **info)
+        if not self.fake_depth:
+            self._allocate_resolve(bound_fbo, size, info.get('depth_format'))
+        self._allocate_images(size)
+        self.size, self.allocated_fake = size, self.fake_depth
+
+    def _allocate_images(self, size: tuple[int, int]) -> None:
+        """Create the two shared pixel buffers, and what is needed to draw the image."""
+        import numpy as np
+        from OpenGL import GL
         width, height = size
         objects = self.gl_objects
+        for name, floats in (('depth_pbo', 1), ('image_pbo', 4)):
+            objects[name] = int(GL.glGenBuffers(1))
+            GL.glBindBuffer(GL.GL_PIXEL_PACK_BUFFER, objects[name])
+            # The depth buffer starts as all 1.0, "nothing in the way", and stays so when the depth is fake.
+            data = np.ones(width * height, dtype=np.float32) if name == 'depth_pbo' else None
+            GL.glBufferData(GL.GL_PIXEL_PACK_BUFFER, width * height * floats * 4, data, GL.GL_DYNAMIC_DRAW)
+        GL.glBindBuffer(GL.GL_PIXEL_PACK_BUFFER, 0)
+        GL.glBindBuffer(GL.GL_PIXEL_UNPACK_BUFFER, 0)
+        objects['texture'] = int(GL.glGenTextures(1))
+        GL.glBindTexture(GL.GL_TEXTURE_2D, objects['texture'])
+        for name in (GL.GL_TEXTURE_MIN_FILTER, GL.GL_TEXTURE_MAG_FILTER):
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, name, GL.GL_NEAREST)
+        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA32F, width, height, 0, GL.GL_RGBA, GL.GL_FLOAT, None)
+        objects['vao'] = int(GL.glGenVertexArrays(1))
+        objects['program'] = _build_program()
 
-        formats = [info.get('depth_format'), GL.GL_DEPTH24_STENCIL8, GL.GL_DEPTH_COMPONENT24,
+    def _allocate_resolve(self, bound_fbo: int, size: tuple[int, int], bound_format: int | None) -> None:
+        """Create the single-sample framebuffer, trying depth formats until one accepts the blit."""
+        from OpenGL import GL
+        width, height = size
+        objects = self.gl_objects
+        formats = [bound_format, GL.GL_DEPTH24_STENCIL8, GL.GL_DEPTH_COMPONENT24,
                    GL.GL_DEPTH32F_STENCIL8, GL.GL_DEPTH_COMPONENT32F]
         objects['fbo'] = int(GL.glGenFramebuffers(1))
         objects['depth_rb'] = int(GL.glGenRenderbuffers(1))
@@ -191,21 +228,6 @@ class Overlay:
             self.close()
             raise RuntimeError('no depth format could be blitted: ' + '; '.join(failures))
         self.report.values['resolve_depth_format'] = f'{self.depth_format:#x}'
-
-        for name, floats in (('depth_pbo', 1), ('image_pbo', 4)):
-            objects[name] = int(GL.glGenBuffers(1))
-            GL.glBindBuffer(GL.GL_PIXEL_PACK_BUFFER, objects[name])
-            GL.glBufferData(GL.GL_PIXEL_PACK_BUFFER, width * height * floats * 4, None, GL.GL_DYNAMIC_DRAW)
-        GL.glBindBuffer(GL.GL_PIXEL_PACK_BUFFER, 0)
-        GL.glBindBuffer(GL.GL_PIXEL_UNPACK_BUFFER, 0)
-        objects['texture'] = int(GL.glGenTextures(1))
-        GL.glBindTexture(GL.GL_TEXTURE_2D, objects['texture'])
-        for name in (GL.GL_TEXTURE_MIN_FILTER, GL.GL_TEXTURE_MAG_FILTER):
-            GL.glTexParameteri(GL.GL_TEXTURE_2D, name, GL.GL_NEAREST)
-        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA32F, width, height, 0, GL.GL_RGBA, GL.GL_FLOAT, None)
-        objects['vao'] = int(GL.glGenVertexArrays(1))
-        objects['program'] = _build_program()
-        self.size = size
 
     def _blend(self, target_fbo: int) -> None:
         """Draw the image over the target with premultiplied alpha."""
@@ -273,6 +295,9 @@ class Overlay:
         self._allocate(bound_fbo)
         width, height = self.size
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.gl_objects['texture'])
+        if self.fake_depth:
+            self.depth = np.ones((height, width), dtype=np.float32)
+            return
         _blit_depth(bound_fbo, self.gl_objects['fbo'], width, height)
         GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, self.gl_objects['fbo'])
         if self.mode == 'interop' and self.march:
@@ -282,6 +307,8 @@ class Overlay:
         if self.mode == 'copy' or self.verify or not self.march:
             self.depth = np.zeros((height, width), dtype=np.float32)
             GL.glReadPixels(0, 0, width, height, GL.GL_DEPTH_COMPONENT, GL.GL_FLOAT, self.depth)
+            if FAULT == 'zero_depth':
+                self.depth[:] = 0.0
 
 
 class Report:
@@ -321,13 +348,21 @@ def main() -> int:
     parser.add_argument('--timeout', type=float, default=900.0, help='overall limit in seconds (default 900)')
     parser.add_argument('--worker', choices=tuple(WORKER_SECONDS), help=argparse.SUPPRESS)
     parser.add_argument('--out', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--limit', type=float, default=300.0, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker:
-        run_worker(args.worker, args.out, args.allow_cpu)
+        run_worker(args.worker, args.out, args.allow_cpu, args.limit)
 
     result = dict.fromkeys(REQUIRED_KEYS)
-    result.update(depth_blit_ok=False, gl_interop_ok=False, cpu_run=False)
+    result['cpu_run'] = False  # everything else is null until it has been tested
     errors = {}
+    if FAULT:
+        result['fault_injected'] = errors['fault_injected'] = FAULT
+    for name in ('spike.png', 'spike.json'):  # an old result must not pass for a new one
+        try:
+            Path(name).unlink(missing_ok=True)
+        except OSError as err:
+            errors[f'old {name}'] = f'could not be deleted, so it may be out of date: {_short(err)}'
     peaks = []
     deadline = time.monotonic() + args.timeout
     try:
@@ -363,9 +398,11 @@ def main() -> int:
     return 0
 
 
-def run_worker(name: str, out: Path, allow_cpu: bool) -> None:
+def run_worker(name: str, out: Path, allow_cpu: bool, limit: float) -> None:
     """Run one group of probes, then leave without the interpreter's shutdown, which can crash inside USD or Qt."""
     faulthandler.enable()
+    # The parent enforces the limit too. This one works even if the parent is gone or a native call hangs.
+    faulthandler.dump_traceback_later(limit, exit=True)
     report = Report(out)
     report.values['python'] = platform.python_version()
     report.values['platform'] = platform.platform()
@@ -394,7 +431,6 @@ def _analyse_depth(overlay: Overlay, report: Report) -> None:
     share = float((depth[expected] < 1.0).mean())
     report.values['cube_pixels_with_depth'] = share
     report.values['background_pixels_with_depth'] = float((depth[~expected] < 1.0).mean())
-    report.values['depth_blit_ok'] = share > 0.95
     if share <= 0.95:
         raise RuntimeError(f'the blit ran, but only {share:.1%} of the cube\'s pixels have depth below 1.0')
     inverse = np.linalg.inv(overlay.matrix)
@@ -403,10 +439,10 @@ def _analyse_depth(overlay: Overlay, report: Report) -> None:
     measured = np.einsum('...i,...i', points[..., :3] / points[..., 3:] - near, direction)
     solid = expected & (depth < 1.0)
     error = float(np.median(np.abs(measured[solid] - distance[solid])))
-    report.values['depth_error_median'] = error  # in scene units; the cube is 2 wide
-    report.values['depth_matches_cube'] = error < 0.02
-    if error >= 0.02:
-        raise RuntimeError(f'depth is readable but {error:.3f} units from the cube\'s real surface')
+    report.values['depth_error_median'] = error
+    if not error < DEPTH_TOLERANCE:  # written this way round so that NaN fails
+        raise RuntimeError(f'the blit ran, but its depth is {error:.3f} units from the cube\'s real surface')
+    report.values['depth_blit_ok'] = True
 
 
 def _analyse_picture(overlay: Overlay, march: Callable, device, report: Report) -> None:
@@ -431,7 +467,8 @@ def _blit_depth(source: int, target: int, width: int, height: int) -> None:
     from OpenGL import GL
     GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, source)
     GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, target)
-    GL.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL.GL_DEPTH_BUFFER_BIT, GL.GL_NEAREST)
+    how = GL.GL_LINEAR if FAULT == 'blit' else GL.GL_NEAREST  # OpenGL refuses to blit depth with GL_LINEAR
+    GL.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL.GL_DEPTH_BUFFER_BIT, how)
     error = GL.glGetError()  # in case PyOpenGL's own checking is switched off
     if error != GL.GL_NO_ERROR:
         raise RuntimeError(f'glBlitFramebuffer: OpenGL error {int(error):#x}')
@@ -837,7 +874,8 @@ def _restore_gl_state(saved: dict) -> None:
 def _run_child(worker: str, out: Path, allow_cpu: bool, limit: float, errors: dict) -> dict:
     """Run one group of probes in its own process and return what it managed to save."""
     print(f'--- {worker} (at most {limit:.0f} s) ---', file=sys.stderr, flush=True)
-    command = [sys.executable, str(Path(__file__).resolve()), '--worker', worker, '--out', str(out)]
+    command = [sys.executable, str(Path(__file__).resolve()), '--worker', worker, '--out', str(out),
+               '--limit', str(limit + 10.0)]
     if allow_cpu:
         command.append('--allow-cpu')
     failure = None
@@ -968,15 +1006,29 @@ def _viewport_probes(report: Report, device) -> None:
 
     # Depth alone first, so that a Warp failure cannot be mistaken for a depth failure.
     overlay = box['overlay'] = Overlay(report, None, device)
-    report.probe('depth_blit', _paint, app, view, box, 2)
-    if overlay.depth is not None:
-        report.probe('depth', _analyse_depth, overlay, report)
+    if box.get('calls'):
+        report.values['depth_blit_ok'] = False  # tested from here on
+        report.probe('depth_blit', _paint, app, view, box, 2)
+        if 'depth_blit' not in report.errors:
+            report.probe('depth', _analyse_depth, overlay, report)
 
-    if march and overlay.depth is not None:
+    if march and box.get('calls'):
         overlay.march = march
+        if not report.values['depth_blit_ok']:
+            overlay.fake_depth = True
+            report.values['raymarch_used_fake_depth'] = True
+            report.errors['raymarch_used_fake_depth'] = (
+                'the scene\'s depth was unusable, so the sharing, overlay and raymarch probes used a depth of all 1.0. '
+                'The cube hides nothing in the picture, and the times leave out reading the depth')
+
+        def copy() -> bool:
+            _paint(app, view, box, 2)
+            overlay.times['copy'].clear()
+            _paint(app, view, box, PAINTS_PER_MODE)
+            _record_time(report, 'ms_overlay_copy', overlay.times['copy'], grid)
+            return True
 
         def share() -> None:
-            report.values['gl_interop_ok'] = False
             overlay.mode = 'interop'
             _paint(app, view, box, 2)  # registers and compiles
             overlay.times['interop'].clear()
@@ -993,18 +1045,24 @@ def _viewport_probes(report: Report, device) -> None:
                 raise RuntimeError(f'the shared buffer held the wrong image (difference {difference:.4f})')
             report.values['gl_interop_ok'] = True
 
-        def copy() -> None:
-            overlay.verify, overlay.mode = False, 'copy'
-            _paint(app, view, box, 2)
-            overlay.times['copy'].clear()
-            _paint(app, view, box, PAINTS_PER_MODE)
-            _record_time(report, 'ms_overlay_copy', overlay.times['copy'], grid)
-
+        # The copy goes first: if it works, a failure while sharing can only be the sharing.
+        copied = report.probe('overlay', copy)
         report.probe('gl_interop', share)
-        report.probe('overlay', copy)
-        if overlay.image is not None:
+        overlay.verify, overlay.mode = False, 'copy'
+        if 'gl_interop' in report.errors:
+            if not device.is_cuda:
+                report.errors['gl_interop'] = f'not tested: no CUDA device ({report.errors["gl_interop"]})'
+            elif copied or overlay.register_failed:
+                report.values['gl_interop_ok'] = False
+            else:
+                report.errors['gl_interop'] = f'not tested: the overlay itself failed ({report.errors["gl_interop"]})'
+        if copied and not overlay.fake_depth:
             report.probe('composite', _analyse_picture, overlay, march, device, report)
+        if overlay.depth is not None:
             report.probe('raymarch', _time_raymarch, overlay, march, device, grid, report)
+    else:
+        report.errors['gl_interop'] = 'not tested: ' + (
+            'Warp or its test volume was not available' if box.get('calls') else 'the viewport drew nothing')
 
     report.probe('picture', _save_picture, view, report)
     report.probe('memory_viewport', _record_peak, report, device, 'viewport')
@@ -1021,7 +1079,7 @@ def _viewport_probes(report: Report, device) -> None:
 
 
 def _time_raymarch(overlay: Overlay, march: Callable, device, grid: int, report: Report) -> None:
-    """Time the raymarch alone at the window's full resolution, with the real scene depth."""
+    """Time the raymarch alone at the window's full resolution, with the depth the overlay used."""
     import warp as wp
     depth = wp.array(overlay.depth, dtype=wp.float32, device=device)
     out = wp.empty(overlay.depth.shape, dtype=wp.vec4, device=device)
