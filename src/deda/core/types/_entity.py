@@ -18,8 +18,7 @@
 """Entity types for the asset system.
 
 Entity is the base class for all asset system types (Element, Asset, etc.).
-Each entity is backed by a USD file where the default prim is the location
-from which metadata is serialized.
+Each entity is backed by a USD file containing its prim in the entity hierarchy.
 """
 
 from pathlib import Path
@@ -321,9 +320,10 @@ def _entity_from_metadata_path(meta_path: Path) -> 'Entity | None':
     rootdir = dedaverse.parent
     prim_name = project_stage.stem
     proj = Project(rootdir.name, rootdir, prim_name=prim_name)
+    prim_path = '/' + rel.with_suffix('').as_posix()
     if len(parts) == 1:
         name = Path(parts[0]).stem
-        kind = _kind_of_usda(meta_path)
+        kind = _kind_of_usda(meta_path, prim_path)
         if kind == Kind.Tokens.group:
             return Collection(name, proj)
         return Asset(name, proj)
@@ -332,22 +332,22 @@ def _entity_from_metadata_path(meta_path: Path) -> 'Entity | None':
     if parent_entity is None:
         return None
     name = Path(parts[-1]).stem
-    kind = _kind_of_usda(meta_path)
+    kind = _kind_of_usda(meta_path, prim_path)
     if kind == Kind.Tokens.group:
         return Collection(name, parent_entity)
     return Asset(name, parent_entity)
 
 
-def _kind_of_usda(usda_path: Path):
-    """Return the Kind of the default prim in the USDA file, or None."""
+def _kind_of_usda(usda_path: Path, prim_path: str):
+    """Return the Kind of the entity prim in the USDA file, or None."""
     try:
         stage = Usd.Stage.Open(str(usda_path))
         if not stage:
             return None
-        default_prim = stage.GetDefaultPrim()
-        if not default_prim or not default_prim.IsValid():
+        prim = stage.GetPrimAtPath(prim_path)
+        if not prim or not prim.IsValid():
             return None
-        return Usd.ModelAPI(default_prim).GetKind()
+        return Usd.ModelAPI(prim).GetKind()
     except Exception:
         return None
 

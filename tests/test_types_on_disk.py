@@ -176,10 +176,14 @@ class TestFromPath:
         assert Entity.from_path(str(f)) is None
 
     def test_metadata_usda_resolves_to_an_entity_with_the_same_name(self, tree):
-        _, assets, hero = tree
-        for entity in (assets, hero):
+        project, assets, hero = tree
+        top_asset = project.add_asset('Top')
+        sub = assets.add_collection('Villains')
+        ogre = sub.add_asset('Ogre')
+        for entity in (assets, hero, top_asset, sub, ogre):
             found = Entity.from_path(str(entity.metadata_path))
-            assert found is not None and found.name == entity.name
+            assert type(found) is type(entity) and found.name == entity.name
+            assert found.prim_path == entity.prim_path
 
     def test_content_file_resolves_to_an_element(self, tree):
         project, _, _ = tree
@@ -301,6 +305,9 @@ class TestCollection:
         assert project.repair_metadata() == 0
         for entity in legacy:
             assert Sdf.Layer.FindOrOpen(str(entity.metadata_path)).defaultPrim == 'Assets'
+            found = Entity.from_path(str(entity.metadata_path))
+            assert type(found) is type(entity)
+            assert found.prim_path == entity.prim_path
         assert [c['name'] for c in assets.get_immediate_children()] == ['Hero', 'Villains']
         assert [c['name'] for c in Collection('Villains', assets).get_immediate_children()] == ['Ogre']
         assert ogre.prim.IsValid() and hero.prim.IsValid()
