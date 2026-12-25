@@ -98,6 +98,7 @@ def _import_deda_core() -> None:
     import deda.core.types._project  # noqa: F401
     import deda.core.types._sequence  # noqa: F401
     import deda.core.types._shot  # noqa: F401
+    import deda.core.viewer._context  # noqa: F401  (needs no pxr.Usdviewq)
     try:
         import deda.core.viewer  # noqa: F401
         import deda.core.viewer.__main__  # noqa: F401

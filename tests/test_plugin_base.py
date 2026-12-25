@@ -18,10 +18,12 @@
 """Tests for plugin discovery, the abstract plugin interfaces and update checking."""
 import sys
 import types
+from collections import OrderedDict
 
 import pytest
 import requests
 
+import deda.core
 from deda.core import _check_for_updates as updates
 from deda.core import _plugin
 
@@ -146,6 +148,100 @@ class TestPluginClasses:
         assert app.launch('-x', 3, mode='fast') == 'done'
         assert captured['cmd'] == ['C:/bin/a.exe', '-x', '3', 'mode=fast']
         assert isinstance(captured['env'], dict)
+
+
+class TestViewerPlugin:
+    @pytest.fixture
+    def registry(self, monkeypatch):
+        """An empty registry for this test only; the process-wide one is restored afterwards."""
+        monkeypatch.setattr(_plugin.PluginRegistry, '_registry_', OrderedDict())
+        return _plugin.PluginRegistry()
+
+    class Recorder(_plugin.ViewerPlugin):
+        def __init__(self, name, calls, error=None):
+            super().__init__(name)
+            self.calls = calls
+            self.error = error
+
+        def attach(self, context):
+            self.calls.append(('attach', self.name, context))
+            if self.error:
+                raise self.error
+
+        def detach(self):
+            self.calls.append(('detach', self.name))
+            if self.error:
+                raise self.error
+
+    def test_is_exposed_by_deda_core(self):
+        for name in ('ViewerPlugin', 'attach_viewer_plugins', 'detach_viewer_plugins'):
+            assert getattr(deda.core, name) is getattr(_plugin, name)
+            assert name in _plugin.__all__
+
+    def test_load_is_a_no_op_so_the_main_app_can_call_it(self):
+        plugin = _plugin.ViewerPlugin('x')
+        assert plugin.load() is True and plugin.loaded is True
+
+    def test_attach_must_be_overridden(self):
+        with pytest.raises(NotImplementedError):
+            _plugin.ViewerPlugin('x').attach(object())
+
+    def test_base_detach_does_nothing(self):
+        assert _plugin.ViewerPlugin('x').detach() is None
+
+    @pytest.mark.parametrize('error', [RuntimeError('attach exploded'), ImportError('attach exploded')])
+    def test_attach_skips_a_plugin_that_raises(self, registry, caplog, error):
+        calls = []
+        context = object()
+        registry.register(self.Recorder('Broken', calls, error=error))
+        registry.register(self.Recorder('Good', calls))
+        registry.register(_plugin.Tool('PlainTool'))
+        registry.register(self.Recorder('Also', calls))
+        with caplog.at_level('ERROR'):
+            attached = _plugin.attach_viewer_plugins(context)
+        assert [p.name for p in attached] == ['Good', 'Also']
+        # the broken one is told to clean up at once, and an error while doing so is only logged
+        assert calls == [('attach', 'Broken', context), ('detach', 'Broken'),
+                         ('attach', 'Good', context), ('attach', 'Also', context)]
+        assert 'Broken' in caplog.text and 'attach exploded' in caplog.text
+
+    def test_a_plugin_that_fails_partway_through_attach_can_undo_what_it_added(self, registry):
+        added = []
+
+        class Partial(_plugin.ViewerPlugin):
+            def attach(self, context):
+                added.append('renderer')
+                raise RuntimeError('no GPU')
+
+            def detach(self):
+                added.clear()
+
+        registry.register(Partial('Partial'))
+        assert _plugin.attach_viewer_plugins(object()) == []
+        assert added == []
+
+    def test_a_plugin_that_registers_another_while_attaching_does_not_break_the_rest(self, registry):
+        calls = []
+
+        class Registering(self.Recorder):
+            def attach(self, context):
+                super().attach(context)
+                registry.register(TestViewerPlugin.Recorder('Late', calls))
+
+        registry.register(Registering('First', calls))
+        registry.register(self.Recorder('Second', calls))
+        assert [p.name for p in _plugin.attach_viewer_plugins(object())] == ['First', 'Second']
+        assert registry.get('Late') is not None
+
+    @pytest.mark.parametrize('error', [RuntimeError('detach exploded'), AttributeError('detach exploded')])
+    def test_detach_runs_in_reverse_and_continues_after_an_error(self, caplog, error):
+        calls = []
+        plugins = [self.Recorder('First', calls), self.Recorder('Broken', calls, error=error)]
+        with caplog.at_level('ERROR'):
+            _plugin.detach_viewer_plugins(plugins)
+        assert calls == [('detach', 'Broken'), ('detach', 'First')]
+        assert 'Broken' in caplog.text and 'detach exploded' in caplog.text
+        assert [p.name for p in plugins] == ['First', 'Broken']
 
 
 class TestToolLaunch:
