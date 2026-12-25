@@ -303,7 +303,8 @@ def _title_page(lines: list[str]) -> tuple[dict[str, str], list[str]]:
     index = start
     while index < len(lines) and lines[index].strip():
         line = lines[index]
-        found = _TITLE_KEY.match(line.strip()) if not line[:1].isspace() else None
+        # The first line was already recognised as a key (even if indented); later indented lines continue it.
+        found = _TITLE_KEY.match(line.strip()) if (not line[:1].isspace() or not key) else None
         if found:
             key = found.group(1).lower()
             meta[key] = found.group(2).strip()

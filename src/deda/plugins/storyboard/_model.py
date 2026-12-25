@@ -27,6 +27,7 @@ objects (plates inside the shot, transitions that fit between neighbours, unique
 """
 from __future__ import annotations
 
+import copy
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -468,14 +469,14 @@ class StageTake:
         return cls(id=_text(data, 'id'), stage=data['stage'], file=_text(data, 'file'),
                    version=data.get('version', 1), status=data.get('status', 'candidate'),
                    provider=data.get('provider', ''), template=data.get('template', ''), seed=data.get('seed'),
-                   recipe=dict(data.get('recipe', {})), inputs=list(data.get('inputs', [])),
+                   recipe=copy.deepcopy(data.get('recipe', {})), inputs=list(data.get('inputs', [])),
                    gpu_seconds=float(data.get('gpu_seconds', 0.0)), cost_usd=float(data.get('cost_usd', 0.0)))
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible dict."""
         return {'id': self.id, 'stage': self.stage, 'file': self.file, 'version': self.version,
                 'status': self.status, 'provider': self.provider, 'template': self.template, 'seed': self.seed,
-                'recipe': dict(self.recipe), 'inputs': list(self.inputs), 'gpu_seconds': self.gpu_seconds,
+                'recipe': copy.deepcopy(self.recipe), 'inputs': list(self.inputs), 'gpu_seconds': self.gpu_seconds,
                 'cost_usd': self.cost_usd}
 
 
@@ -511,11 +512,11 @@ class Transition:
     def from_dict(cls, data: dict[str, Any]) -> 'Transition':
         """Build a transition from :meth:`to_dict` output."""
         return cls(kind=data.get('kind', 'cut'), frames=data.get('frames', 0), curve=data.get('curve', 'linear'),
-                   params=dict(data.get('params', {})))
+                   params=copy.deepcopy(data.get('params', {})))
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible dict."""
-        return {'kind': self.kind, 'frames': self.frames, 'curve': self.curve, 'params': dict(self.params)}
+        return {'kind': self.kind, 'frames': self.frames, 'curve': self.curve, 'params': copy.deepcopy(self.params)}
 
 
 def new_id(prefix: str) -> str:

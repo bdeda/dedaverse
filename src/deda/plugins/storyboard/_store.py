@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import uuid
 from pathlib import Path
 
 from ._model import Cut, CutFormatError
@@ -81,7 +82,7 @@ def cut_from_json(text: str) -> Cut:
 
 def cut_to_json(cut: Cut) -> str:
     """Return the cut as stable, human-diffable JSON text (sorted keys, 2 space indent, trailing newline)."""
-    return json.dumps(cut.to_dict(), indent=2, sort_keys=True, ensure_ascii=False) + '\n'
+    return _dump(cut.to_dict())
 
 
 def latest_version(directory: str | Path, entity: str, element: str, descriptor: str,
@@ -154,13 +155,18 @@ def resolve_media_path(project_root: str | Path, relative: str) -> Path:
 def save_cut(cut: Cut, path: str | Path) -> Path:
     """Write a cut to ``path``, replacing any file there, without ever leaving a half-written file.
 
-    This is for working copies and autosave. Use :func:`save_new_version` to publish a numbered version.
+    The text is staged in a uniquely named temporary file in the same folder and then swapped in, so two
+    writers never share a temporary file. This is for working copies and autosave. Use
+    :func:`save_new_version` to publish a numbered version.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(target.name + '.tmp')
-    temporary.write_text(cut_to_json(cut), encoding='utf-8')
-    os.replace(temporary, target)
+    temporary = _stage(target, cut_to_json(cut))
+    try:
+        os.replace(temporary, target)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
     return target
 
 
@@ -168,19 +174,36 @@ def save_new_version(cut: Cut, directory: str | Path, descriptor: str = 'cut', e
                      ext: str = 'json') -> Path:
     """Write the cut as the next numbered version and set ``cut.version`` to it. Never overwrites a file.
 
+    The complete file is staged first and then published under its final name in one step that fails if the
+    name exists (a hard link). On a filesystem without hard links it falls back to an exclusive create and
+    write. ``cut.version`` changes only after the file has been published.
+
     Returns:
         The path written, e.g. ``SQ010_edit_cut_v013.json``.
 
     Raises:
-        FileExistsError: If another writer created that version first.
+        FileExistsError: If another writer created that version first. The cut is left unchanged.
     """
     latest = latest_version(directory, cut.sequence, element, descriptor, ext)
-    cut.version = (latest[0] + 1) if latest else 1
+    version = (latest[0] + 1) if latest else 1
+    data = cut.to_dict()
+    data['version'] = version
+    text = _dump(data)
     folder = Path(directory)
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / versioned_name(cut.sequence, element, descriptor, cut.version, ext)
-    with open(path, 'x', encoding='utf-8') as handle:
-        handle.write(cut_to_json(cut))
+    path = folder / versioned_name(cut.sequence, element, descriptor, version, ext)
+    temporary = _stage(path, text)
+    try:
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            raise
+        except OSError:
+            with open(path, 'x', encoding='utf-8') as handle:
+                handle.write(text)
+    finally:
+        temporary.unlink(missing_ok=True)
+    cut.version = version
     log.info(f'Saved cut {path}')
     return path
 
@@ -214,6 +237,10 @@ def versioned_name(entity: str, element: str, descriptor: str, version: int, ext
     return f'{entity}_{element}_{descriptor}_v{version:03d}.{ext}'
 
 
+def _dump(data: dict) -> str:
+    return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + '\n'
+
+
 def _prim_segments(prim_path: str) -> list[str]:
     if not prim_path.startswith('/') or prim_path == '/':
         raise ValueError(f'{prim_path!r} must be an absolute prim path such as /Sequences/SQ010.')
@@ -222,3 +249,18 @@ def _prim_segments(prim_path: str) -> list[str]:
         if not _PRIM_NAME.match(segment):
             raise ValueError(f'{segment!r} in {prim_path!r} is not a valid prim name.')
     return segments
+
+
+def _stage(target: Path, text: str) -> Path:
+    """Write ``text`` to a new, uniquely named file next to ``target`` and return its path.
+
+    The file is created exclusively and removed again if writing fails.
+    """
+    temporary = target.with_name(f'.{target.name}.{uuid.uuid4().hex}.tmp')
+    try:
+        with open(temporary, 'x', encoding='utf-8') as handle:
+            handle.write(text)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return temporary

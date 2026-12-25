@@ -16,7 +16,9 @@
 #
 # ###################################################################################
 """Tests for deda.plugins.storyboard._store."""
+import errno
 import json
+import os
 
 import pytest
 
@@ -153,3 +155,79 @@ class TestFiles:
         path = save_new_version(make_cut((10,)), tmp_path)
         data = json.loads(path.read_text(encoding='utf-8'))
         assert data['schema'] == 1 and data['sequence'] == 'SQ010' and Cut.from_dict(data).version == 1
+
+
+class TestSafeWrites:
+    def test_save_cut_never_uses_a_shared_temporary_name(self, tmp_path):
+        path = tmp_path / 'work.json'
+        other_writers_file = tmp_path / 'work.json.tmp'
+        other_writers_file.write_text('someone else, half written', encoding='utf-8')
+        save_cut(make_cut((10,)), path)
+        assert other_writers_file.read_text(encoding='utf-8') == 'someone else, half written'
+        assert load_cut(path).shots[0].duration == 10
+
+    def test_save_cut_failure_keeps_the_old_file_and_leaves_no_temporary_file(self, tmp_path, monkeypatch):
+        path = tmp_path / 'work.json'
+        save_cut(make_cut((10,)), path)
+        before = path.read_text(encoding='utf-8')
+
+        def refuse(source, destination):
+            raise PermissionError(errno.EACCES, 'denied')
+        monkeypatch.setattr(os, 'replace', refuse)
+        with pytest.raises(PermissionError):
+            save_cut(make_cut((99,)), path)
+        assert path.read_text(encoding='utf-8') == before and list(tmp_path.iterdir()) == [path]
+
+    def test_failed_write_of_the_temporary_file_is_cleaned_up(self, tmp_path):
+        cut = make_cut((10,))
+        cut.shots[0].notes = '\ud800'                       # a lone surrogate cannot be written as UTF-8
+        with pytest.raises(UnicodeEncodeError):
+            save_cut(cut, tmp_path / 'work.json')
+        with pytest.raises(UnicodeEncodeError):
+            save_new_version(cut, tmp_path)
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_failed_new_version_leaves_no_file_and_does_not_change_the_cut(self, tmp_path, monkeypatch):
+        cut = make_cut((10,))
+        cut.version = 7
+        real_open = open
+
+        def no_links(source, destination):
+            raise OSError(errno.EPERM, 'links not supported')
+
+        def refuse_final_file(path, mode='r', *args, **kwargs):
+            if mode == 'x' and not str(path).endswith('.tmp'):
+                raise PermissionError(errno.EACCES, 'denied')
+            return real_open(path, mode, *args, **kwargs)
+        monkeypatch.setattr(os, 'link', no_links)
+        monkeypatch.setattr('builtins.open', refuse_final_file)
+        with pytest.raises(PermissionError):
+            save_new_version(cut, tmp_path)
+        monkeypatch.undo()
+        assert list(tmp_path.iterdir()) == [] and cut.version == 7
+
+    def test_losing_the_race_for_a_version_does_not_change_the_cut(self, tmp_path, monkeypatch):
+        import deda.plugins.storyboard._store as store
+        save_new_version(make_cut((10,)), tmp_path)
+        loser = make_cut((20,))
+        loser.version = 5
+        monkeypatch.setattr(store, 'latest_version', lambda *args, **kwargs: None)
+        with pytest.raises(FileExistsError):
+            save_new_version(loser, tmp_path)
+        monkeypatch.undo()
+        assert loser.version == 5 and [p.name for p in tmp_path.iterdir()] == ['SQ010_edit_cut_v001.json']
+        assert load_cut(tmp_path / 'SQ010_edit_cut_v001.json').shots[0].duration == 10
+
+    def test_new_version_is_complete_when_it_appears(self, tmp_path):
+        cut = make_cut((10, 20))
+        path = save_new_version(cut, tmp_path)
+        assert load_cut(path) == cut and cut.version == 1 and list(tmp_path.iterdir()) == [path]
+
+    def test_filesystems_without_hard_links_fall_back_to_an_exclusive_write(self, tmp_path, monkeypatch):
+        def unsupported(source, destination):
+            raise OSError(errno.EPERM, 'links not supported')
+        monkeypatch.setattr(os, 'link', unsupported)
+        cut = make_cut((10,))
+        path = save_new_version(cut, tmp_path)
+        monkeypatch.undo()
+        assert load_cut(path).version == 1 and cut.version == 1 and list(tmp_path.iterdir()) == [path]

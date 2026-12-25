@@ -181,3 +181,12 @@ def test_load_script_reads_a_file(tmp_path):
     assert script.scenes[0].heading == 'INT. CAFÉ - DAY' and 'Crème' in script.scenes[0].lines[0].text
     with pytest.raises(FileNotFoundError):
         load_script(tmp_path / 'missing.fountain')
+
+
+class TestIndentedTitleKey:
+    def test_indented_first_title_key_is_read_not_a_crash(self):
+        script = parse_script('    Title: Test\n\nINT. A - DAY\n')
+        assert script.meta == {'title': 'Test'} and script.scenes[0].heading == 'INT. A - DAY'
+
+    def test_later_indented_lines_still_continue_the_value(self):
+        assert parse_script('  Title: A\n   B\n\nINT. A - DAY\n').meta == {'title': 'A\nB'}

@@ -32,6 +32,7 @@ Conventions (these are the contract the player and the agents rely on):
 """
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -315,6 +316,7 @@ def move_plate(cut: Cut, shot_id: str, plate_id: str, start: int) -> None:
         KeyError: If the shot or plate does not exist.
         ValueError: If ``start`` is outside the shot.
     """
+    _check_integer('start', start)
     shot = cut.get_shot(shot_id)
     plate = _get_plate(shot, plate_id)
     if not 0 <= start < shot.duration:
@@ -338,6 +340,7 @@ def move_shot(cut: Cut, shot_id: str, new_index: int) -> list[str]:
         KeyError: If the shot does not exist.
         ValueError: If ``new_index`` is outside the cut.
     """
+    _check_integer('new_index', new_index)
     index = cut.index_of(shot_id)
     if not 0 <= new_index < len(cut.shots):
         raise ValueError(f'Position {new_index} is outside the cut (0 to {len(cut.shots) - 1}).')
@@ -407,6 +410,7 @@ def roll_edit(cut: Cut, left_id: str, delta: int) -> list[str]:
         KeyError: If the shot does not exist.
         ValueError: If there is no next shot, or either shot would become shorter than one frame.
     """
+    _check_integer('delta', delta)
     index = cut.index_of(left_id)
     if index + 1 >= len(cut.shots):
         raise ValueError(f'{left_id} is the last shot; there is no cut to roll.')
@@ -483,6 +487,7 @@ def split_plate(cut: Cut, shot_id: str, plate_id: str, at_frame: int, new_plate_
         KeyError: If the shot or plate does not exist.
         ValueError: If the plate is not playing, or ``at_frame`` is not strictly inside its hold.
     """
+    _check_integer('at_frame', at_frame)
     shot = cut.get_shot(shot_id)
     plate = _get_plate(shot, plate_id)
     hold = next((item for item in plate_ranges(shot) if item.plate is plate), None)
@@ -490,7 +495,12 @@ def split_plate(cut: Cut, shot_id: str, plate_id: str, at_frame: int, new_plate_
         raise ValueError(f'Plate {plate_id} is not playing in shot {shot_id}.')
     if not hold.start < at_frame < hold.end:
         raise ValueError(f'Split frame {at_frame} must be inside the plate hold ({hold.start} to {hold.end}).')
-    new_plate = Plate(id=new_plate_id or new_id('plate'), file=plate.file, version=plate.version, start=at_frame,
+    used = {other.id for each in cut.shots for other in each.plates}
+    if new_plate_id in used:
+        raise ValueError(f'Plate id {new_plate_id!r} is already used in this cut.')
+    new_plate_id = new_plate_id or next(item for item in (new_id('plate') for _ in itertools.count())
+                                        if item not in used)
+    new_plate = Plate(id=new_plate_id, file=plate.file, version=plate.version, start=at_frame,
                       role=plate.role, prompt=plate.prompt, note=plate.note)
     shot.plates.insert(shot.plates.index(plate) + 1, new_plate)
     return new_plate
@@ -510,6 +520,9 @@ def split_shot(cut: Cut, shot_id: str, at_frame: int, new_shot_id: str) -> ShotS
         ValueError: If ``at_frame`` is not strictly inside the shot, ``new_shot_id`` is taken, or the shot has
             a blockout or takes.
     """
+    _check_integer('at_frame', at_frame)
+    if not isinstance(new_shot_id, str) or not new_shot_id:
+        raise ValueError('The new shot needs a name.')
     index = cut.index_of(shot_id)
     shot = cut.shots[index]
     if not 0 < at_frame < shot.duration:
@@ -606,6 +619,11 @@ def _before(transition: Transition) -> int:
     if transition.kind not in DURATIONAL_TRANSITIONS:
         return 0
     return transition.frames // 2
+
+
+def _check_integer(name: str, value: object) -> None:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f'{name} must be a whole number of frames, got {value!r}.')
 
 
 def _check_path(problems: list[str], label: str, path: str) -> None:

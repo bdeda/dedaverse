@@ -181,3 +181,26 @@ class TestCut:
 def test_new_id_is_unique_and_prefixed():
     first, second = new_id('plate'), new_id('plate')
     assert first.startswith('plate_') and first != second
+
+
+class TestIndependentCopies:
+    def test_copy_does_not_share_nested_recipes_or_transition_params(self):
+        cut = make_cut((10, 10))
+        cut.shots[0].takes.append(make_take('t', recipe={'nodes': {'seed': {'value': 1}}}, inputs=['a.png']))
+        cut.shots[1].transition_in = Transition(kind='wipe', frames=4, params={'edge': {'soft': [1]}})
+        copy = cut.copy()
+        copy.shots[0].takes[0].recipe['nodes']['seed']['value'] = 99
+        copy.shots[0].takes[0].inputs.append('b.png')
+        copy.shots[1].transition_in.params['edge']['soft'].append(2)
+        assert cut.shots[0].takes[0].recipe['nodes']['seed']['value'] == 1
+        assert cut.shots[0].takes[0].inputs == ['a.png'] and cut.shots[1].transition_in.params['edge']['soft'] == [1]
+
+    def test_to_dict_does_not_alias_the_live_objects(self):
+        take = make_take('t', recipe={'a': {'b': 1}})
+        snapshot = take.to_dict()
+        take.recipe['a']['b'] = 2
+        assert snapshot['recipe']['a']['b'] == 1
+        transition = Transition(kind='wipe', frames=4, params={'a': [1]})
+        snapshot = transition.to_dict()
+        transition.params['a'].append(2)
+        assert snapshot['params']['a'] == [1]
