@@ -24,6 +24,9 @@ __all__ = ['initialize_plugins',
            'Service',            
            'TaskManager',
            'Tool',
+           'ViewerPlugin',
+           'attach_viewer_plugins',
+           'detach_viewer_plugins',
            ]
 
 import os
@@ -32,8 +35,12 @@ import logging
 import pkgutil
 from collections import OrderedDict
 from pathlib import Path
+from typing import TYPE_CHECKING
 import packaging.version
 import subprocess
+
+if TYPE_CHECKING:  # annotation only: deda.core must not import the viewer at runtime
+    from .viewer._context import ViewerContext
 
 
 log = logging.getLogger(__name__)
@@ -417,3 +424,71 @@ class Tool(Plugin):
         self._window_instance.show()
         self._window_instance.raise_()
         self._window_instance.activateWindow()
+
+
+class ViewerPlugin(Plugin):
+    """Plugin that extends the USD viewer, which runs in its own process."""
+
+    def attach(self, context: 'ViewerContext') -> None:
+        """Override in derived classes to add the plugin to a viewer window.
+
+        Args:
+            context: The viewer's handle on its window.
+
+        Raises:
+            NotImplementedError: If the derived class does not override it.
+        """
+        raise NotImplementedError
+
+    def detach(self) -> None:
+        """Override in derived classes to release what attach created. Does nothing by default."""
+
+    def load(self) -> bool:
+        """Mark the plugin loaded. The main application loads every plugin, so there is nothing else to do here.
+
+        Returns:
+            True.
+        """
+        self._loaded = True
+        return True
+
+
+def attach_viewer_plugins(context: 'ViewerContext') -> list[ViewerPlugin]:
+    """Attach every registered ViewerPlugin, logging and skipping any that fails.
+
+    Args:
+        context: The viewer's handle on its window.
+
+    Returns:
+        The plugins that attached, in the order they were attached.
+    """
+    attached = []
+    for plugin in PluginRegistry().iter_plugins(ViewerPlugin):
+        try:
+            plugin.attach(context)
+        except (ImportError, ModuleNotFoundError, AttributeError) as err:
+            log.error(f'Failed to attach viewer plugin {plugin.name}: {err}')
+            log.exception(err)
+        except Exception as err:
+            log.error(f'Unexpected error attaching viewer plugin {plugin.name}: {err}')
+            log.exception(err)
+        else:
+            attached.append(plugin)
+    return attached
+
+
+def detach_viewer_plugins(plugins: list[ViewerPlugin]) -> None:
+    """Detach the plugins in the reverse of the order given, carrying on after an error.
+
+    Args:
+        plugins: The plugins returned by attach_viewer_plugins.
+    """
+    for plugin in reversed(plugins):
+        try:
+            plugin.detach()
+        except (ImportError, ModuleNotFoundError, AttributeError) as err:
+            log.error(f'Failed to detach viewer plugin {plugin.name}: {err}')
+            log.exception(err)
+        except Exception as err:
+            log.error(f'Unexpected error detaching viewer plugin {plugin.name}: {err}')
+            log.exception(err)
