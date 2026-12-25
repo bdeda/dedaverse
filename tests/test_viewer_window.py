@@ -30,7 +30,7 @@ import pytest
 pytest.importorskip('pxr.Usdviewq', reason='the viewer needs a full USD build')
 
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
-from pxr import Sdf, Usd, UsdGeom  # noqa: E402
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdVol  # noqa: E402
 
 from deda.core import _plugin  # noqa: E402
 from deda.core.viewer import _dedacam, _window  # noqa: E402
@@ -815,6 +815,41 @@ class TestPlugins:
         window.context.show_frame(4)
         assert window._viewer.stage_view._dataModel.currentFrame == Usd.TimeCode(4)
         assert frames == []
+
+    def test_refresh_bounds_takes_in_a_session_prim_without_moving_the_camera(self, window, stage_file):
+        window._open_path(str(stage_file))
+        view, stage = window._viewer.stage_view, window.context.stage
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            volume = UsdVol.Volume.Define(stage, '/sim')
+            volume.CreateExtentAttr([(-250, -250, -250), (250, 250, 250)])
+        camera = view.resolveCamera()[0].transform
+        window.context.refresh_bounds()
+        assert view._bbox.ComputeAlignedRange() == Gf.Range3d(Gf.Vec3d(-250), Gf.Vec3d(250))
+        assert view.resolveCamera()[0].transform == camera
+        assert view.resolveCamera()[0].clippingRange.max > 1000
+        window._on_frame_all()
+        framed = view.resolveCamera()[0]
+        assert framed.transform.ExtractTranslation().GetLength() > 250
+        # usdview fits the middle of the box to the view; the back of it was beyond the old far plane
+        assert all(framed.frustum.Intersects(Gf.Vec3d(x, y, z))
+                   for x in (-250, 250) for y in (-250, 250) for z in (-250, 0))
+
+    def test_refresh_bounds_without_a_stage_does_nothing(self, window):
+        window._viewer.stage_view._dataModel.stage = None
+        window.context.refresh_bounds()
+
+    def test_a_failing_entity_lookup_still_opens_the_stage(self, window, stage_file, monkeypatch, caplog):
+        def broken(path):
+            raise RuntimeError('bad project file')
+
+        monkeypatch.setattr(_window.Project, 'from_path', broken)
+        stages = []
+        window.context.stageChanged.connect(stages.append)
+        with caplog.at_level('ERROR'):
+            window._open_path(str(stage_file))
+        assert stages == [window._viewer.stage] and window.opened_entity is None
+        assert window._playbar.frameRange() == (1, 10) and window.windowTitle().endswith('scene.usda')
+        assert window.dialogs == [] and 'bad project file' in caplog.text
 
     def test_a_failing_plugin_callback_is_reported_in_the_status_bar(self, window, qapp):
         def broken(event):

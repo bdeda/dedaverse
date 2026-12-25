@@ -441,7 +441,11 @@ class ViewerPlugin(Plugin):
         raise NotImplementedError
 
     def detach(self) -> None:
-        """Override in derived classes to release what attach created. Does nothing by default."""
+        """Override in derived classes to release what attach created. Does nothing by default.
+
+        This is also called right after an attach that raised, so it must cope with a partial attach:
+        release what exists, and skip what attach did not get to.
+        """
 
     def load(self) -> bool:
         """Mark the plugin loaded. The main application loads every plugin, so there is nothing else to do here.
@@ -454,7 +458,7 @@ class ViewerPlugin(Plugin):
 
 
 def attach_viewer_plugins(context: 'ViewerContext') -> list[ViewerPlugin]:
-    """Attach every registered ViewerPlugin, logging and skipping any that fails.
+    """Attach every registered ViewerPlugin, logging, detaching and skipping any that fails.
 
     Args:
         context: The viewer's handle on its window.
@@ -469,9 +473,11 @@ def attach_viewer_plugins(context: 'ViewerContext') -> list[ViewerPlugin]:
         except (ImportError, ModuleNotFoundError, AttributeError) as err:
             log.error(f'Failed to attach viewer plugin {plugin.name}: {err}')
             log.exception(err)
+            detach_viewer_plugins([plugin])
         except Exception as err:
             log.error(f'Unexpected error attaching viewer plugin {plugin.name}: {err}')
             log.exception(err)
+            detach_viewer_plugins([plugin])
         else:
             attached.append(plugin)
     return attached

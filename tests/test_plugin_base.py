@@ -200,8 +200,25 @@ class TestViewerPlugin:
         with caplog.at_level('ERROR'):
             attached = _plugin.attach_viewer_plugins(context)
         assert [p.name for p in attached] == ['Good', 'Also']
-        assert calls == [('attach', name, context) for name in ('Broken', 'Good', 'Also')]
+        # the broken one is told to clean up at once, and an error while doing so is only logged
+        assert calls == [('attach', 'Broken', context), ('detach', 'Broken'),
+                         ('attach', 'Good', context), ('attach', 'Also', context)]
         assert 'Broken' in caplog.text and 'attach exploded' in caplog.text
+
+    def test_a_plugin_that_fails_partway_through_attach_can_undo_what_it_added(self, registry):
+        added = []
+
+        class Partial(_plugin.ViewerPlugin):
+            def attach(self, context):
+                added.append('renderer')
+                raise RuntimeError('no GPU')
+
+            def detach(self):
+                added.clear()
+
+        registry.register(Partial('Partial'))
+        assert _plugin.attach_viewer_plugins(object()) == []
+        assert added == []
 
     def test_a_plugin_that_registers_another_while_attaching_does_not_break_the_rest(self, registry):
         calls = []

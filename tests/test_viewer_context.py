@@ -21,6 +21,7 @@ These run without pxr.Usdviewq: the context works on a duck-typed window, so the
 QMainWindow with a real Playbar and stand-ins for the USD viewport.
 """
 
+import contextlib
 import dataclasses
 import logging
 from types import SimpleNamespace
@@ -99,7 +100,8 @@ class FakeWindow(QtWidgets.QMainWindow):
         super().__init__()
         self.viewport_frames = []
         self._viewer = SimpleNamespace(stage=Usd.Stage.CreateInMemory(), stage_view=FakeStageView(),
-                                       set_current_frame=self.viewport_frames.append)
+                                       set_current_frame=self.viewport_frames.append,
+                                       refresh_bounds=lambda: self.viewport_frames.append('bounds'))
         self._playbar = Playbar(parent=self)
         self.opened_entity = None
         self.stops = 0
@@ -190,6 +192,27 @@ class TestRenderers:
         hooks.draw(scene_view())
         assert seen == []
 
+    def test_every_renderer_gets_its_own_guard_also_after_a_failure(self, hooks, messages):
+        order = []
+
+        @contextlib.contextmanager
+        def guard():
+            order.append('save')
+            try:
+                yield
+            finally:
+                order.append('restore')
+
+        def broken(view):
+            order.append('broken')
+            raise ValueError('boom')
+
+        hooks.add_renderer(broken)
+        hooks.add_renderer(lambda view: order.append('good'))
+        hooks.draw(scene_view(), guard)
+        assert order == ['save', 'broken', 'restore', 'save', 'good', 'restore']
+        assert len(messages) == 1
+
     def test_has_renderers_follows_adding_and_removing(self, hooks):
         assert hooks.has_renderers is False
         hooks.add_renderer(print)
@@ -278,7 +301,32 @@ class TestPointer:
         assert hooks.dispatch(event('press', 'left', modifier)) is False
         # Alt let go before the button: the camera still needs this release to end its drag
         assert hooks.dispatch(event('release')) is False
-        assert handler.kinds == ['press', 'release']
+        assert handler.kinds == ['press', 'release', 'release']  # told at once, then offered like any other
+
+    @pytest.mark.parametrize('modifiers', [(), ('alt',)])
+    def test_a_move_without_a_button_ends_a_drag_whose_release_was_lost(self, hooks, modifiers):
+        a, b = Recorder(claim=True), Recorder()
+        hooks.add_pointer_handler(a)
+        hooks.add_pointer_handler(b)
+        hooks.dispatch(event('press', 'right'))
+        assert hooks.dispatch(event('move', 'none', *modifiers)) is False
+        assert [(e.kind, e.button) for e in a.events[:2]] == [('press', 'right'), ('release', 'right')]
+        hover = [] if modifiers else ['move']                            # Alt moves are the camera's
+        assert a.kinds[2:] == hover and b.kinds == hover
+
+    def test_captured_only_offers_nothing_but_the_drag_in_progress(self, hooks):
+        handler = Recorder(claim=True)
+        hooks.add_pointer_handler(handler)
+        for item in (event('press'), event('move', 'none'), event('release')):
+            assert hooks.dispatch(item, captured_only=True) is False
+        assert handler.events == []
+        hooks.dispatch(event('press'))
+        assert hooks.dispatch(event('move'), captured_only=True) is True
+        assert hooks.dispatch(event('release'), captured_only=True) is True
+        assert handler.kinds == ['press', 'move', 'release']
+        hooks.dispatch(event('press'))
+        assert hooks.dispatch(event('move', 'none'), captured_only=True) is False
+        assert handler.kinds[3:] == ['press', 'release']                 # the lost release, and no hover
 
     def test_a_camera_press_of_another_button_keeps_the_capture(self, hooks):
         handler = Recorder(claim=True)
@@ -439,6 +487,10 @@ class TestContext:
         hooks.draw(scene_view())
         hooks.dispatch(event('press'))
         assert len(seen) == 1 and len(handler.events) == 1
+
+    def test_refresh_bounds_goes_to_the_viewport(self, context, window):
+        context.refresh_bounds()
+        assert window.viewport_frames == ['bounds']
 
     def test_small_services_go_to_the_window(self, context, window):
         context.stop_playback()

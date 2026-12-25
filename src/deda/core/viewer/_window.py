@@ -840,7 +840,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._viewer.stage = stage
                 self._uv_editor.set_stage(stage)
                 # Resolve entity for title (project name) and content rootdir
-                self._opened_entity = Project.from_path(file_path)
+                try:
+                    self._opened_entity = Project.from_path(file_path)
+                except Exception as err:  # the stage is already on screen, so go on without an entity
+                    log.error(f'Failed to look up the entity of {file_path}: {err}')
+                    log.exception(err)
                 project_part = f'[{self._opened_entity.project.name}] ' if self._opened_entity else ''
                 self._opened_path = str(Path(file_path))
                 self.setWindowTitle(f'Dedaverse - {project_part}{self._opened_path}')

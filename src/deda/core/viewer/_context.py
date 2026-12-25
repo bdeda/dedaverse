@@ -25,7 +25,8 @@ __all__ = ['PointerEvent', 'SceneView', 'ViewerContext', 'ViewportHooks']
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -70,7 +71,8 @@ class SceneView:
 class ViewerContext(QtCore.QObject):
     """A viewer plugin's handle on one viewer window.
 
-    The window emits ``stageChanged`` and ``modeChanged``. ``frameChanged`` follows the playbar.
+    The window emits ``stageChanged`` and ``modeChanged``. ``frameChanged`` follows the playbar: it may
+    repeat the current frame, and while a file opens it may arrive before ``stageChanged``.
     """
 
     stageChanged = QtCore.Signal(object)
@@ -171,6 +173,14 @@ class ViewerContext(QtCore.QObject):
         """The playbar's current frame."""
         return self._window._playbar.frame()
 
+    def refresh_bounds(self) -> None:
+        """Take the current bounds of the stage's prims into account for clipping and Frame All.
+
+        Call this after adding, removing or resizing prims with bounds, such as a volume. It measures the
+        whole stage, so do not call it every frame. The camera does not move.
+        """
+        self._window._viewer.refresh_bounds()
+
     def remove_pointer_handler(self, handler: Callable[[PointerEvent], bool]) -> None:
         """Stop offering mouse events to ``handler``. Does nothing if it was not added."""
         self._hooks.remove_pointer_handler(handler)
@@ -236,15 +246,17 @@ class ViewportHooks(QtCore.QObject):
         """Add a scene renderer; renderers draw in the order they were added."""
         self._renderers.append(cb)
 
-    def dispatch(self, event: PointerEvent) -> bool:
+    def dispatch(self, event: PointerEvent, captured_only: bool = False) -> bool:
         """Offer a mouse event to the handlers.
 
         A handler that returns True on a press gets every move until that button is released, and
         no other handler sees them. Alt and Meta events belong to the camera and are not offered,
-        except for the release that ends a drag.
+        except for the release that ends a drag. If the release was lost, the handler gets one as soon
+        as a later event shows it: a move with no button held, or a new press of the same button.
 
         Args:
             event: The mouse event.
+            captured_only: Continue or end the drag in progress, but offer nothing else.
 
         Returns:
             True if a handler owns the event, so the viewport must not act on it.
@@ -256,15 +268,16 @@ class ViewportHooks(QtCore.QObject):
                 self._captured = None
                 self._offer(handler, event)
                 return True
-            if event.kind == 'press' and event.button == button:
-                self._captured = None  # pressed again without a release: the release was lost
+            if (event.kind, event.button) in (('press', button), ('move', 'none')):  # the release was lost
+                self._captured = None
+                self._offer(handler, replace(event, kind='release', button=button))
             elif camera_event:
                 return False
             else:
                 if event.kind == 'move':
                     self._offer(handler, event)
                 return True
-        if camera_event:
+        if camera_event or captured_only:
             return False
         for handler in list(self._handlers):
             if handler not in self._handlers:
@@ -275,17 +288,21 @@ class ViewportHooks(QtCore.QObject):
                 return True
         return False
 
-    def draw(self, view: SceneView) -> None:
+    def draw(self, view: SceneView,
+             preserve_state: Callable[[], AbstractContextManager] = nullcontext) -> None:
         """Call every scene renderer.
 
         Args:
             view: How the scene was just drawn.
+            preserve_state: Makes a context manager for each renderer, to undo the state changes of one
+                before the next one draws.
         """
         for renderer in list(self._renderers):
             if renderer not in self._renderers:
                 continue
             try:
-                renderer(view)
+                with preserve_state():
+                    renderer(view)
             except Exception as err:
                 log.error(f'Viewer plugin renderer failed and was removed: {err}')
                 log.exception(err)

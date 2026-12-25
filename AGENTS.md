@@ -163,6 +163,7 @@ The configuration uses a **layered approach**:
 - **TaskManager** - Task tracking (Jira)
 - **Service** - Web services
 - **Tool** - UI tools
+- **ViewerPlugin** - Panels, drawing and mouse tools in the USD viewer, which runs in its own process
 - **NotificationSystem** - Notifications
 
 #### Creating a Plugin
