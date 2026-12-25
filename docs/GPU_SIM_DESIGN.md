@@ -3,7 +3,7 @@
 Plan for a plugin that simulates smoke and fire on the GPU inside the Dedaverse viewer. It uses the viewer's
 main window, 3D viewport, camera and playbar instead of opening its own.
 
-Status: **proposed, nothing implemented.** Section 10 lists what has been checked and what still needs a spike.
+Status: **approved, nothing implemented.** Tasks are in the [implementation plan](GPU_SIM_PLAN.md). Section 10 lists what has been checked and what still needs a spike.
 
 ---
 
@@ -109,17 +109,23 @@ import only plugins that declare themselves viewer plugins.
 ## 5. The plugin
 
 ```
-src/deda/plugins/gpu_sim/
-├── __init__.py     # registers GpuSimPlugin; imports nothing heavy
+src/deda/core/gpu_sim/          # the engine: no Qt, no OpenGL
+├── __init__.py     # settings and grid only; does not import warp
 ├── __main__.py     # headless: simulate and export from the command line
-├── _settings.py    # dataclasses: grid, emitter, collider, solver, look
+├── _settings.py    # dataclasses: emitter, collider, solver, look
 ├── _grid.py        # grid arithmetic: rounding, cell counts, memory, resizing; plain Python
 ├── _backend.py     # finds Warp and a device; explains what is missing
 ├── _solver.py      # Warp kernels and the step function
+├── _mesh.py        # Warp: meshes to distance fields
 ├── _raymarch.py    # Warp volume renderer: camera + depth in, RGBA out
+├── _lighting.py    # Warp: fire clusters and shadows
 ├── _usd.py         # meshes and transforms in, sidecar layer out
-├── _cache.py       # .nvdb read/write and manifest
-├── _export.py      # image sequence and flipbook atlas
+├── _cache.py       # .nvdb read/write
+├── _manifest.py    # what a cache holds and which grid made it
+└── _export.py      # image sequence and flipbook atlas
+
+src/deda/plugins/gpu_sim/       # the viewer plugin
+├── __init__.py     # registers GpuSimPlugin
 ├── _composite.py   # OpenGL: resolve depth, upload and draw the image
 ├── _controller.py  # play state, stepping, cache; no widgets
 ├── _grid_panel.py  # the Grid section of the dock
@@ -129,9 +135,11 @@ src/deda/plugins/gpu_sim/
 
 Rules:
 
-- `warp` is imported inside functions, through `_backend.py`.
-- `_solver.py`, `_raymarch.py`, `_cache.py` and `_export.py` import neither Qt nor OpenGL.
-- Only `_usd.py` imports `pxr`.
+- The engine lives in `deda.core`, as `uv_seams` does for PyTorch. `initialize_plugins()` imports every module under
+  `plugins/`, so Warp kernels cannot live there.
+- `_solver.py`, `_mesh.py`, `_raymarch.py`, `_lighting.py` and `_cache.py` import `warp` at the top. Everything else
+  reaches them through imports inside functions, after `_backend.py` has said Warp is available.
+- In the engine, only `_usd.py` imports `pxr`.
 
 **Dependency.** A new extra, `sim = ["warp-lang>=1.20"]`. Warp is Apache-2.0. Without it the panel still opens and
 shows the install command. Without an NVIDIA GPU it says so and disables Simulate; the CPU path is for tests only.
@@ -166,6 +174,8 @@ shows the install command. Without an NVIDIA GPU it says so and disables Simulat
 - In 2D and A|B compare modes the panel is disabled.
 
 ### Editing the simulation grid
+
+![Mockup: resizing the grid after simulating 86 frames](images/gpu_sim_ui_mockup.png)
 
 The grid is the box the effect lives in, split into cubic cells called voxels. Artists edit it in the **Grid**
 section of the panel or by dragging the box in the viewport. Both edit the same values and stay in step.
@@ -260,7 +270,7 @@ cleared frames. If the undo stack planned in [Mesh and UV editing](MESH_EDITING_
 
 **Where the values live.** Grid settings are `dedaverse:sim:*` attributes on the domain prim, in the session layer
 while working and in the sidecar once saved. The manifest records the grid each cache was made with, so a mismatch
-is detected on opening. Field values are kept as typed; rounding happens in `_grid.py`, which the panel, the
+is detected on opening. The stored size is the rounded one; rounding happens in `_grid.py`, which the panel, the
 viewport tool and the command line all share.
 
 **Not included:** rotated boxes, a box that follows a moving object, a grid that grows with the smoke, and
