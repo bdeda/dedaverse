@@ -92,7 +92,7 @@ Inputs the spec implies that are most likely to bite. Each has a test in the tas
 |--------|---------------------|
 | Depth blit fails | Task 10 renders depth from the stage's meshes in Warp (`wp.mesh_query_ray`) instead of reading OpenGL |
 | Interop fails | Task 10 copies through numpy with `glReadPixels` and `glTexSubImage2D`; the interface stays the same |
-| `ms_pressure_256` is over half of `ms_step_256` | Add a multigrid preconditioner task after Task 7 |
+| `ms_pressure_256` is over 100, or `cg_relative_residual_256` is over 0.01 | Add a multigrid preconditioner task after Task 7 |
 | `ms_step_256` is over 500 | The presets default to 128 cells on the longest side, not 192 |
 
 **Stop here and review the results with Ben before Phase 2a.** Phase 1 does not depend on them.
@@ -488,6 +488,8 @@ def test_image_smaller_than_the_viewport_is_stretched(): ...
 - [ ] **Step 1: Write the failing tests** with a fake solver and `ViewerContext`
 
 ```python
+def test_changing_the_domain_refreshes_the_viewport_bounds(): ...  # context.refresh_bounds(), once per change
+def test_repeated_frames_and_frames_from_another_stage_are_ignored(): ...
 def test_frames_start_at_the_stage_start_and_use_its_rate():
     # stage 1001-1100 at 30 fps
     assert first_cached == 1001 and solver.dts[0] == pytest.approx(1 / 30)

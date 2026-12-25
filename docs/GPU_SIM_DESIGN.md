@@ -84,7 +84,8 @@ This is the only change to existing code. It is generic, so other tools can use 
 |--------|---------|
 | `stage`, `stageChanged` | The open stage, and a signal when another is opened |
 | `frame`, `fps`, `frameChanged` | Current frame and rate |
-| `show_frame(frame)` | Move the playbar without emitting `frameChanged` |
+| `show_frame(frame)` | Move the playbar and the viewport's stage time without emitting `frameChanged` |
+| `refresh_bounds()` | Re-read the stage's bounds after a plugin's prims change; usdview caches them, so without it the domain is clipped. Not for every frame |
 | `set_frame_range(first, last)` | Extend the timeline to the cached range |
 | `add_dock(widget, title, area)` | Dock a panel; adds its show/hide item to a new **Plugins** menu |
 | `add_scene_renderer(callback)` | Draw after the scene and before the mask and HUD |
@@ -417,6 +418,7 @@ Each phase is its own branch and pull request into `main`.
 **Not checked; phase 0 must answer these on the RTX 4060:**
 
 1. Is Storm's depth in the widget's framebuffer when `DrawAxis` runs, and can the multisampled buffer be resolved?
+   Yes on Linux with OpenUSD 26.08 and software OpenGL; still to be confirmed on the RTX 4060.
 2. Does Warp share OpenGL buffers with this Qt context? If the display runs on a different GPU, it will not. The
    fallback is a copy through system memory, which is slower. Warp's own fallback needs `pyglet`, so the plugin
    would do the copy itself.
