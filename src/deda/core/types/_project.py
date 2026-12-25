@@ -17,6 +17,7 @@
 # ###################################################################################
 """Project type for the asset system."""
 
+import logging
 from pathlib import Path
 
 from pxr import Kind, Sdf, Tf, Usd, Vt
@@ -28,6 +29,8 @@ from ._collection import Collection
 from ._entity import Entity
 
 __all__ = ['Project']
+
+log = logging.getLogger(__name__)
 
 # Registry of Project instances by (resolved_rootdir, prim_name) so the same project returns the same instance.
 _project_registry: dict[tuple[Path, str], 'Project'] = {}
@@ -246,7 +249,8 @@ class Project(Collection):
 
         Older versions wrote ``defaultPrim = "/Assets/Hero"`` (the nested leaf), which is not a valid default prim.
         Each such file gets its root prim name as defaultPrim, and every reference to it gains an explicit prim path
-        so it keeps resolving to the same prim. Safe to run repeatedly.
+        so it keeps resolving to the same prim. Files that USD cannot read are logged and skipped. Safe to run
+        repeatedly.
 
         Returns:
             Number of metadata files whose defaultPrim was fixed.
@@ -258,8 +262,13 @@ class Project(Collection):
         leaf_of: dict[Path, str] = {}
         layers: dict[Path, Sdf.Layer] = {}
         for f in files:
-            layer = Sdf.Layer.FindOrOpen(str(f))
+            try:
+                layer = Sdf.Layer.FindOrOpen(str(f))
+            except Tf.ErrorException as err:
+                log.debug(f'USD could not read {f}: {err}')
+                layer = None
             if layer is None:
+                log.warning(f'Skipping unreadable metadata file {f}')
                 continue
             layers[f.resolve()] = layer
             default = layer.defaultPrim
@@ -272,7 +281,9 @@ class Project(Collection):
         def retarget(spec_path, layer_file):
             spec = layers[layer_file].GetPrimAtPath(spec_path)
             refs = spec.referenceList
-            for attr in ('prependedItems', 'appendedItems', 'explicitItems', 'addedItems'):
+            # deletions and orderings match references by identity, so they need the new prim path too
+            for attr in ('prependedItems', 'appendedItems', 'explicitItems', 'addedItems', 'deletedItems',
+                         'orderedItems'):
                 items = list(getattr(refs, attr))
                 changed = False
                 for i, ref in enumerate(items):

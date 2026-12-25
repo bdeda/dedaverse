@@ -339,12 +339,15 @@ def _entity_from_metadata_path(meta_path: Path) -> 'Entity | None':
 
 
 def _kind_of_usda(usda_path: Path, prim_path: str):
-    """Return the Kind of the entity prim in the USDA file, or None."""
+    """Return the Kind of the entity prim in the USDA file, or None.
+
+    Falls back to the default prim for a file whose prims do not mirror its location.
+    """
     try:
         stage = Usd.Stage.Open(str(usda_path))
         if not stage:
             return None
-        prim = stage.GetPrimAtPath(prim_path)
+        prim = stage.GetPrimAtPath(prim_path) or stage.GetDefaultPrim()
         if not prim or not prim.IsValid():
             return None
         return Usd.ModelAPI(prim).GetKind()

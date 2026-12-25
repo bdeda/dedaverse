@@ -235,10 +235,11 @@ def _prim_path_in_child_file(parent: Collection, name: str) -> str:
     return f"{parent.prim_path}/{name}"
 
 
-def _add_child_reference(parent: Collection, name: str, child_path: Path, target_prim_path: str | None = None) -> None:
+def _add_child_reference(parent: Collection, name: str, child_path: Path, target_prim_path: str) -> None:
     """Add a child prim on the parent's layer that references the child's USDA file.
 
     target_prim_path names the prim inside the child file to reference (the file's defaultPrim is only its root prim).
+    An older reference to the same file without a prim path is replaced, since it would bring in that root prim.
     """
     parent_path = parent.metadata_path.resolve()
     parent_dir = parent_path.parent
@@ -250,10 +251,13 @@ def _add_child_reference(parent: Collection, name: str, child_path: Path, target
     stage = Usd.Stage.Open(layer)
     child_prim_path = parent.prim_path + "/" + name
     child_prim = stage.DefinePrim(Sdf.Path(child_prim_path), "Scope")
-    if target_prim_path:
-        child_prim.GetReferences().AddReference(rel, Sdf.Path(target_prim_path))
-    else:
-        child_prim.GetReferences().AddReference(rel)
+    references = layer.GetPrimAtPath(child_prim_path).referenceList
+    for attr in ('prependedItems', 'appendedItems', 'explicitItems', 'addedItems'):
+        items = list(getattr(references, attr))
+        kept = [ref for ref in items if ref.primPath or ref.assetPath != rel]
+        if len(kept) != len(items):
+            setattr(references, attr, kept)
+    child_prim.GetReferences().AddReference(rel, Sdf.Path(target_prim_path))
     stage.GetRootLayer().Save()
     proj = parent.project
     if hasattr(proj, "_stage"):
