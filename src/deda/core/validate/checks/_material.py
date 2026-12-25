@@ -86,10 +86,15 @@ class UnboundCheck(Check):
 
 
 def _bound(prim) -> bool:
-    """True when the prim, or every one of its material-bind subsets, resolves a material."""
+    """True when the prim resolves a material, or bound material-bind subsets cover every face of the mesh."""
     api = UsdShade.MaterialBindingAPI(prim)
     if api.ComputeBoundMaterial()[0]:
         return True
-    subsets = api.GetMaterialBindSubsets()
-    return bool(subsets) and all(UsdShade.MaterialBindingAPI(s.GetPrim()).ComputeBoundMaterial()[0]
-                                 for s in subsets)
+    counts = UsdGeom.Mesh(prim).GetFaceVertexCountsAttr().Get() if prim.IsA(UsdGeom.Mesh) else None
+    if not counts:
+        return False
+    covered = set()
+    for subset in api.GetMaterialBindSubsets():
+        if UsdShade.MaterialBindingAPI(subset.GetPrim()).ComputeBoundMaterial()[0]:
+            covered.update(subset.GetIndicesAttr().Get() or [])
+    return covered.issuperset(range(len(counts)))

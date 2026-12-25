@@ -120,10 +120,7 @@ class DuplicateVerticesCheck(Check):
     def repair(self, ctx: CheckContext, issues: list[Issue]) -> int:
         fixed = 0
         for mesh, md in _meshes_for(ctx, issues):  # issues come from check() on this stage: representatives exist
-            welded = _logged(weld_points, mesh, _representatives(mesh, md, ctx))
-            if welded:
-                _delete_collapsed_faces(mesh)
-            fixed += welded
+            fixed += _logged(weld_points, mesh, _representatives(mesh, md, ctx))
         return fixed
 
 
@@ -291,10 +288,15 @@ class NormalsComputeCheck(Check):
     def repair(self, ctx: CheckContext, issues: list[Issue]) -> int:
         fixed = 0
         for mesh, md in _meshes_for(ctx, issues):
-            if is_time_sampled(mesh.GetPointsAttr()):
-                log.warning('%s: time-sampled points; normals not computed', mesh.GetPath())
+            animated = [a.GetName() for a in (mesh.GetPointsAttr(), mesh.GetFaceVertexCountsAttr(),
+                                              mesh.GetFaceVertexIndicesAttr()) if is_time_sampled(a)]
+            if animated:
+                log.warning('%s: time-sampled %s; normals not computed', mesh.GetPath(), ', '.join(animated))
                 continue
-            mesh.GetNormalsAttr().Set(_vertex_normals(md).astype(np.float32).tolist())
+            normals = _vertex_normals(md)
+            if mesh.GetOrientationAttr().Get() == UsdGeom.Tokens.leftHanded:
+                normals = -normals
+            mesh.GetNormalsAttr().Set(normals.astype(np.float32).tolist())
             mesh.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
             fixed += 1
         return fixed
@@ -469,16 +471,6 @@ def _corner_values(pv: PrimvarData, md: MeshData) -> np.ndarray | None:
     return None
 
 
-def _delete_collapsed_faces(mesh: UsdGeom.Mesh) -> None:
-    """Delete faces left with fewer than 3 distinct corners (e.g. by welding), then their unused points."""
-    md = MeshData.from_mesh(mesh)
-    edges = face_edges(md)
-    repeated = np.bincount(np.repeat(np.arange(md.num_faces), md.counts), weights=edges[:, 0] == edges[:, 1],
-                           minlength=md.num_faces)
-    collapsed = np.flatnonzero(md.counts - repeated < 3)
-    if len(collapsed) and _logged(delete_faces, mesh, collapsed):
-        _logged(remove_unused_points, mesh)
-
 def _extent(md: MeshData) -> np.ndarray:
     """Axis-aligned bounds of the points as ``[[min], [max]]``."""
     return np.stack([md.points.min(axis=0), md.points.max(axis=0)])
@@ -564,6 +556,10 @@ def _representatives(mesh: UsdGeom.Mesh, md: MeshData, ctx: CheckContext) -> np.
         if len(values) != md.num_points * pv.element_size:
             return None  # mesh.primvar_size reports it
         columns.append(np.round(values.astype(np.float64).reshape(md.num_points, -1), 6))
+    for attr in (mesh.GetVelocitiesAttr(), mesh.GetAccelerationsAttr()):
+        values = np.asarray(read_attr(attr) if attr.HasAuthoredValue() else [], np.float64).reshape(-1, 3)
+        if len(values) == md.num_points:
+            columns.append(np.round(values, 6))
     _, inverse = np.unique(np.concatenate(columns, axis=1), axis=0, return_inverse=True)
     inverse = inverse.ravel()
     lowest = np.full(inverse.max() + 1, md.num_points)

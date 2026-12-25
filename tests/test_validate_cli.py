@@ -121,6 +121,15 @@ class TestValidateCommand:
         result = _run(_write(stage, tmp_path / 'v.usda'), '--repair')
         assert 'note: ' in result.output and 'lod' in result.output
 
+    def test_json_cannot_overwrite_input_or_repaired_file(self, broken, tmp_path):
+        before = broken.read_bytes()
+        assert _run(broken, '--json', broken).exit_code == 2
+        assert broken.read_bytes() == before
+        repaired = tmp_path / 'broken.repaired.usda'
+        assert _run(broken, '--repair', '--json', repaired).exit_code == 2
+        assert not repaired.exists()
+        assert _run(broken, '--repair', '--output', tmp_path / 'o.usda', '--json', tmp_path / 'o.usda').exit_code == 2
+
     def test_usage_errors(self, clean, broken, tmp_path):
         assert _run(clean, broken, '--repair', '--output', tmp_path / 'x.usda').exit_code == 2
         assert _run(clean, '--overwrite').exit_code == 2

@@ -77,6 +77,7 @@ class InfluencesCheck(Check):
     id = 'skin.influences'
     description = 'Influences per vertex within the profile limit.'
     repair_order = 70
+    repair_changes_appearance = True  # dropping non-zero influences changes how the mesh deforms
 
     def check(self, ctx: CheckContext) -> list[Issue]:
         limit = ctx.profile.max_influences
@@ -88,8 +89,9 @@ class InfluencesCheck(Check):
             if over:
                 issues.append(self.issue(Severity.WARNING, skin.mesh.GetPath(),
                                          f'{over} vertices use more than {limit} joints',
-                                         f'limit influences to {limit} (auto-repair keeps the largest and '
-                                         'renormalises)', element_size=skin.element_size, max=limit, vertices=over))
+                                         f'limit influences to {limit} (opt-in repair: include_appearance='
+                                         '["skin.influences"] keeps the largest and renormalises)',
+                                         element_size=skin.element_size, max=limit, vertices=over))
         return issues
 
     def repair(self, ctx: CheckContext, issues: list[Issue]) -> int:

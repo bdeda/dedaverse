@@ -70,6 +70,15 @@ class TestBinding:
         [issue] = _issues(stage, 'material.unbound')
         assert issue.data == {'instances': 3, 'unbound': 2} and issue.prim.startswith('/__Prototype')
 
+    def test_bound_subsets_must_cover_every_face(self):
+        stage = clean_mesh_stage()
+        cube = stage.GetPrimAtPath('/Asset/Geo/Cube')
+        api = UsdShade.MaterialBindingAPI(cube)
+        api.UnbindAllBindings()
+        subset = api.CreateMaterialBindSubset('top', [0])
+        UsdShade.MaterialBindingAPI.Apply(subset.GetPrim()).Bind(UsdShade.Material(stage.GetPrimAtPath('/Asset/Mtl/M')))
+        assert [i.prim for i in _issues(stage, 'material.unbound')] == ['/Asset/Geo/Cube']
+
     def test_instanced_prototype_reported_once(self):
         stage = instanced_stage(4)
         assert [i.prim.startswith('/__Prototype') for i in _issues(stage, 'material.unbound')] == [True]

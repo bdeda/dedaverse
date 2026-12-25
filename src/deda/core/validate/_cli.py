@@ -25,7 +25,7 @@ from pathlib import Path
 import click
 
 from ._profiles import PROFILES
-from ._runner import repair, validate
+from ._runner import default_repair_output, repair, validate
 
 __all__ = ['validate_command']
 
@@ -48,7 +48,7 @@ def validate_command(paths: tuple[Path, ...], profile: str | None, checks: tuple
 
     Exit status: 0 when no file has errors (or warnings, with --strict), 1 otherwise, 2 on bad usage.
     """
-    _check_usage(paths, do_repair, output, overwrite, include_appearance)
+    _check_usage(paths, do_repair, output, overwrite, include_appearance, json_path)
     entries, passed = [], True
     for path in paths:
         try:
@@ -76,12 +76,18 @@ def validate_command(paths: tuple[Path, ...], profile: str | None, checks: tuple
 
 
 def _check_usage(paths: tuple[Path, ...], do_repair: bool, output: Path | None, overwrite: bool,
-                 include_appearance: tuple[str, ...]) -> None:
-    """Exit with status 2 on option combinations that make no sense."""
+                 include_appearance: tuple[str, ...], json_path: Path | None) -> None:
+    """Exit with status 2 on option combinations that make no sense or would overwrite an asset."""
     if not do_repair and (output or overwrite or include_appearance):
         _fail('--output, --overwrite and --include-appearance need --repair')
     if output and len(paths) > 1:
         _fail('--output needs a single PATH')
+    if json_path:
+        assets = list(paths)
+        if do_repair:
+            assets += [output] if output else [default_repair_output(p) for p in paths]
+        if json_path.resolve() in {a.resolve() for a in assets}:
+            _fail(f'--json {json_path} would overwrite an asset')
 
 
 def _fail(message: str) -> None:

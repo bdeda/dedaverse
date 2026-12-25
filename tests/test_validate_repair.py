@@ -203,3 +203,32 @@ class TestVariants:
         assert any('/Asset' in n and 'lod' in n and 'high' in n for n in result.notes)
         assert 'variant' in caplog.text and result.to_dict()['notes'] == result.notes
         assert repair(write_broken_usda(tmp_path)).notes == []
+
+
+class TestCopilotReviewRepair:
+    def test_repair_accepts_generator_of_check_patterns(self, tmp_path):
+        result = repair(write_broken_usda(tmp_path), checks=(p for p in ['mesh.*']))
+        assert result.before.checks_run and result.after.checks_run == result.before.checks_run
+        assert 'mesh.degenerate_faces' in result.repaired
+
+    def test_same_member_in_two_packages_extracted_separately(self, tmp_path):
+        paths = []
+        for name, data in (('a', b'AAAA'), ('b', b'BBBB')):
+            (tmp_path / name).mkdir()
+            package = tmp_path / name / 'pkg.usdz'
+            with zipfile.ZipFile(package, 'w') as archive:
+                archive.writestr('textures/albedo.png', data)
+            paths.append(f'{package}[textures/albedo.png]')
+        layer = Sdf.Layer.CreateAnonymous('.usda')
+        prim = Sdf.PrimSpec(layer, 'A', Sdf.SpecifierDef)
+        attrs = []
+        for k, path in enumerate(paths):
+            attr = Sdf.AttributeSpec(prim, f'file{k}', Sdf.ValueTypeNames.Asset)
+            attr.default = Sdf.AssetPath(path)
+            attrs.append(attr)
+        out = tmp_path / 'out' / 'x.usda'
+        out.parent.mkdir()
+        _localize_assets(layer, out, None)
+        resolved = [out.parent / a.default.path for a in attrs]
+        assert resolved[0] != resolved[1]
+        assert [r.read_bytes() for r in resolved] == [b'AAAA', b'BBBB']

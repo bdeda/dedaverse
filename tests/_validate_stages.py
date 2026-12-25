@@ -110,7 +110,7 @@ def run_repair(stage: Usd.Stage, check_id: str, profile: str = 'unreal') -> int:
 def two_triangle_stage(seam: bool) -> tuple[Usd.Stage, UsdGeom.Mesh]:
     """Two triangles of a unit square, split along the diagonal with the diagonal points duplicated.
 
-    Points 0..2 form triangle A, 3..5 triangle B; points 1/4 and 2/5 coincide. The vertex-interpolated
+    Points 0..2 form triangle A, 3..5 triangle B; points 1/3 and 2/4 coincide. The vertex-interpolated
     ``st`` either differs across the diagonal (``seam=True``, a real UV seam) or matches (redundant points).
     """
     stage = Usd.Stage.CreateInMemory('tris.usda')
@@ -179,7 +179,7 @@ def skinned_stage(element_size: int = 2) -> tuple[Usd.Stage, UsdGeom.Mesh]:
 
 
 def blend_shape_stage() -> tuple[Usd.Stage, UsdGeom.Mesh]:
-    """``two_triangle_stage(seam=False)`` (redundant points 1/4 and 2/5) with a blend shape whose offsets differ
+    """``two_triangle_stage(seam=False)`` (redundant points 1/3 and 2/4) with a blend shape whose offsets differ
     on the coincident points, so welding them would break the shape."""
     stage, mesh = two_triangle_stage(seam=False)
     binding = UsdSkel.BindingAPI.Apply(mesh.GetPrim())

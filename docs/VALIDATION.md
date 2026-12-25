@@ -76,7 +76,7 @@ closer than `1e-6·d` coincide. Skin weights may differ from 1 by `1e-3`.
 | `material.textures` | `UsdUVTexture` files that don't resolve (UDIM sets are skipped) | error | — |
 | `skin.binding` | Skinned mesh without a skeleton; no `geomBindTransform` | error / warning | — |
 | `skin.indices` | Joint indices/weights not sized for the points; indices out of range of the joints | error | — |
-| `skin.influences` | Vertices using more joints than the profile allows | warning | Keep the largest, renormalise |
+| `skin.influences` | Vertices using more joints than the profile allows | warning | **Opt-in**: keep the largest, renormalise |
 | `skin.weights` | Weights not summing to 1; negative weights; vertices with no weight | warning / error | Normalise |
 | `skel.transforms` | Bind/rest transform counts that don't match the joints | error | — |
 
@@ -88,18 +88,20 @@ Meshes inside instances are checked (and reported) once, at their prototype.
   replaced with `overwrite=True` / `--overwrite`, and the output may never be the source.
 - The stage is flattened in memory, repairs run in a fixed order (topology, faces, vertices, normals, skin, extent),
   each seeing the previous ones, and the output is validated again (`RepairResult.after`).
-- **Appearance-changing repairs** (`mesh.normals_compute`, which loses hard edges, and `mesh.subdivision_scheme`,
-  which stops renderers subdividing) run only when named in
+- **Appearance-changing repairs** (`mesh.normals_compute`, which loses hard edges, `mesh.subdivision_scheme`,
+  which stops renderers subdividing, and `skin.influences`, which changes deformation) run only when named in
   `include_appearance` / `--include-appearance`. `--repair` alone never changes how an asset looks.
 - Animated (time-sampled) geometry is never edited: the mesh is skipped with a warning and stays in the report.
-- Point edits (weld, unused-point removal) are refused on meshes with blend shapes, whose offsets are indexed by
-  point; the mesh is skipped with a warning. `velocities` and `accelerations` are kept in step.
+- Point edits (weld, unused-point removal) are refused on meshes with blend shapes or subdivision corners/creases,
+  which are indexed by point; the mesh is skipped with a warning. `velocities` and `accelerations` are kept in
+  step, and points that differ in them are not welded. Face deletion also remaps `holeIndices` and face subsets.
 - Flattening keeps only the selected variant of each variant set. `RepairResult.notes` (and `note:` lines from the
   command) list every variant set that lost variants.
 - Texture files inside a source `.usdz` whose names would land outside the output folder are not extracted.
 - There is no automatic triangulation of n-gons (fan triangulation breaks concave faces) and no axis or unit
   conversion (that is an artist's decision).
-- `.usdz` outputs are repackaged with their textures; textures inside a source package are extracted from it.
+- `.usdz` outputs are repackaged with their textures; textures inside a source package are extracted from it,
+  one folder per source package.
   Other outputs keep texture paths relative to the output file.
 
 ## Pipeline hooks

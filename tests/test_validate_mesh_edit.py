@@ -151,3 +151,55 @@ class TestRefusals:
         remove_unused_points(mesh)
         assert _get(mesh, 'velocities')[:, 0].tolist() == [0, 1, 2, 4, 5, 6]
         assert _get(mesh, 'accelerations')[:, 1].tolist() == [0, 1, 2, 4, 5, 6]
+
+
+class TestCopilotReview:
+    def test_delete_faces_remaps_hole_indices(self):
+        _, mesh = strip_stage()
+        mesh.CreateHoleIndicesAttr([0, 2])
+        delete_faces(mesh, [0])
+        assert list(mesh.GetHoleIndicesAttr().Get()) == [1]
+
+    def test_delete_faces_refuses_time_sampled_hole_indices(self):
+        _, mesh = strip_stage()
+        mesh.CreateHoleIndicesAttr().Set([2], 1.0)
+        with pytest.raises(TimeSampledError, match='holeIndices'):
+            delete_faces(mesh, [0])
+
+    def test_point_edits_refuse_subdivision_corners_and_creases(self):
+        for attr, value in (('cornerIndices', [7]), ('creaseIndices', [6, 7])):
+            _, mesh = strip_stage()
+            mesh.GetPrim().GetAttribute(attr).Set(value)
+            mesh.GetPointsAttr().Set(list(mesh.GetPointsAttr().Get()) + [Gf.Vec3f(9, 9, 9)])
+            with pytest.raises(EditRefusedError, match='crease'):
+                remove_unused_points(mesh)
+            assert len(_get(mesh, 'points')) == 9
+
+    def test_weld_refuses_animated_values_of_indexed_vertex_primvar(self):
+        _, mesh = strip_stage()
+        col = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar('col', Sdf.ValueTypeNames.Color3fArray, 'vertex')
+        col.SetIndices([0] * 8)
+        col.Set([Gf.Vec3f(1, 0, 0)], 1.0)
+        representative = np.arange(8)
+        representative[5] = 4
+        with pytest.raises(TimeSampledError, match='primvars:col'):
+            weld_points(mesh, representative)
+
+    def test_weld_deletes_collapsed_faces(self):
+        _, mesh = strip_stage()
+        representative = np.arange(8)
+        representative[5] = 1                       # face 0 (0,1,5,4) keeps 3 corners; face 1 (1,2,6,5) keeps 3
+        representative[4] = 0                       # face 0 -> (0,1,1,0): collapsed
+        weld_points(mesh, representative)
+        assert _get(mesh, 'faceVertexCounts').tolist() == [4, 4]
+
+    def test_weld_refused_atomically_when_face_cleanup_would_be(self):
+        _, mesh = strip_stage()
+        before = _get(mesh, 'faceVertexIndices').tolist()
+        mesh.GetPrim().GetAttribute('primvars:faceId').Set([10, 11, 12], 1.0)
+        representative = np.arange(8)
+        representative[4] = 0
+        representative[5] = 1
+        with pytest.raises(TimeSampledError, match='primvars:faceId'):
+            weld_points(mesh, representative)
+        assert _get(mesh, 'faceVertexIndices').tolist() == before

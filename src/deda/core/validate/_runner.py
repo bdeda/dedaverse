@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import logging
 import os
 import tempfile
@@ -82,6 +83,7 @@ def repair(source: str | Path, output: str | Path | None = None, *,
     unknown = include - {c.id for c in all_checks()}
     if unknown:
         raise ValueError(f'unknown check ids in include_appearance: {sorted(unknown)}')
+    checks = None if checks is None else list(checks)  # used three times; a generator would be spent
     resolved = resolve_profile(profile)
     selected = select_checks(checks)
     stage, _ = _open(source)
@@ -123,6 +125,7 @@ def validate(source: str | Path | Usd.Stage, profile: str | Profile | None = Non
         ValueError: If the file cannot be opened, the profile is unknown or a pattern matches no check.
     """
     start = time.perf_counter()
+    checks = None if checks is None else list(checks)  # used three times; a generator would be spent
     resolved = resolve_profile(profile)
     selected = select_checks(checks)
     stage, name = _open(source)
@@ -146,8 +149,8 @@ def _editable_path(stage: Usd.Stage, path: str) -> str:
 def _localize_assets(layer: Sdf.Layer, output: Path, package_dir: Path | None) -> None:
     """Point the flattened layer's asset paths at files usable from ``output``.
 
-    Files inside a source USDZ are extracted (into ``package_dir`` for a USDZ output, else next to the
-    output); other absolute paths become relative to the output's folder.
+    Files inside a source USDZ are extracted, one folder per source package (inside ``package_dir`` for a
+    USDZ output, else next to the output); other absolute paths become relative to the output's folder.
     """
     extract_root = package_dir or output.parent / f'{output.stem}_assets'
 
@@ -156,9 +159,10 @@ def _localize_assets(layer: Sdf.Layer, output: Path, package_dir: Path | None) -
             package, inner = Ar.SplitPackageRelativePathOuter(path)
             if Ar.IsPackageRelativePath(inner) or not zipfile.is_zipfile(package):
                 return path
-            target = (extract_root / inner).resolve()
-            if not target.is_relative_to(extract_root.resolve()):
-                log.warning('Not extracting %s: it would be written outside %s', path, extract_root)
+            folder = (extract_root / _package_folder(package)).resolve()
+            target = (folder / inner).resolve()
+            if not target.is_relative_to(folder):
+                log.warning('Not extracting %s: it would be written outside %s', path, folder)
                 return path
             target.parent.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(package) as archive:
@@ -192,6 +196,12 @@ def _run_check(check, ctx: CheckContext) -> list[Issue]:
         log.exception('Validation check %s crashed', check.id)
         return [Issue(f'{check.id}.crashed', Severity.ERROR, '', f'{type(err).__name__}: {err}',
                       'report this as a bug in the check')]
+
+
+def _package_folder(package: str) -> str:
+    """A folder name unique to one source package, so equal member names from two packages never collide."""
+    digest = hashlib.sha256(str(Path(package).resolve()).encode('utf-8')).hexdigest()[:8]
+    return f'{Path(package).stem}_{digest}'
 
 
 def _variant_notes(stage: Usd.Stage) -> list[str]:

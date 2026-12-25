@@ -19,7 +19,7 @@
 
 All edits write at the default time code. They refuse (:class:`EditRefusedError`) to touch a mesh whose
 affected attributes are animated, so a repair can never hide animation behind a default value, and refuse
-point edits on meshes with blend shapes, whose offsets are indexed by point.
+point edits on meshes with blend shapes or subdivision corners/creases, which are indexed by point.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from collections.abc import Sequence
 import numpy as np
 from pxr import Usd, UsdGeom, UsdSkel
 
-from ._geom import MeshData, PrimvarData, is_time_sampled, mesh_primvars, read_attr
+from ._geom import MeshData, PrimvarData, face_edges, is_time_sampled, mesh_primvars, read_attr
 
 __all__ = ['EditRefusedError', 'TimeSampledError', 'delete_faces', 'remove_unused_points', 'weld_points']
 
@@ -45,7 +45,7 @@ class TimeSampledError(EditRefusedError):
 
 
 def delete_faces(mesh: UsdGeom.Mesh, faces: Sequence[int]) -> int:
-    """Delete faces, remapping uniform and faceVarying primvars and face subsets.
+    """Delete faces, remapping uniform and faceVarying primvars, face subsets and hole indices.
 
     Points are kept; call :func:`remove_unused_points` afterwards to drop the ones no longer used.
 
@@ -64,26 +64,9 @@ def delete_faces(mesh: UsdGeom.Mesh, faces: Sequence[int]) -> int:
     faces = np.unique(faces[(faces >= 0) & (faces < md.num_faces)])
     if faces.size == 0:
         return 0
-    keep_face = np.ones(md.num_faces, bool)
-    keep_face[faces] = False
-    keep_corner = np.repeat(keep_face, md.counts)
-    per_face = [p for p in mesh_primvars(mesh) if p.interpolation == UsdGeom.Tokens.uniform]
-    per_corner = [p for p in mesh_primvars(mesh) if p.interpolation == UsdGeom.Tokens.faceVarying]
-    subsets = [s for s in UsdGeom.Subset.GetAllGeomSubsets(mesh) if s.GetElementTypeAttr().Get() == 'face']
-    _refuse_time_samples(mesh, [mesh.GetPointsAttr(), mesh.GetFaceVertexCountsAttr(), mesh.GetFaceVertexIndicesAttr()]
-                         + [_target(p) for p in per_face + per_corner] + [s.GetIndicesAttr() for s in subsets])
-
-    _write(mesh.GetFaceVertexCountsAttr(), md.counts[keep_face])
-    _write(mesh.GetFaceVertexIndicesAttr(), md.indices[keep_corner])
-    for pv in per_face:
-        _slice_elements(mesh, pv, keep_face)
-    for pv in per_corner:
-        _slice_elements(mesh, pv, keep_corner)
-    new_index = np.cumsum(keep_face) - 1
-    for subset in subsets:
-        indices = np.asarray(subset.GetIndicesAttr().Get() or [], np.int64)
-        indices = indices[(indices >= 0) & (indices < md.num_faces)]
-        _write(subset.GetIndicesAttr(), new_index[indices[keep_face[indices]]])
+    targets = _FaceTargets(mesh)
+    _refuse_time_samples(mesh, targets.attrs())
+    _apply_face_deletion(mesh, md, faces, targets)
     return len(faces)
 
 
@@ -123,7 +106,9 @@ def remove_unused_points(mesh: UsdGeom.Mesh) -> int:
 
 
 def weld_points(mesh: UsdGeom.Mesh, representative: np.ndarray) -> int:
-    """Point every face corner at its representative point, then remove the points left unused.
+    """Point every face corner at its representative point, delete faces that collapse, drop unused points.
+
+    Every attribute the three steps rewrite is checked first, so a refused weld writes nothing.
 
     Args:
         mesh: The mesh to edit.
@@ -133,25 +118,76 @@ def weld_points(mesh: UsdGeom.Mesh, representative: np.ndarray) -> int:
         The number of points removed.
 
     Raises:
-        EditRefusedError: If the mesh has blend shapes, or (``TimeSampledError``) an affected attribute is
-            time-sampled; nothing is written.
+        EditRefusedError: If the mesh has blend shapes or subdivision corners/creases, or
+            (``TimeSampledError``) an affected attribute, including the values of an indexed per-point
+            primvar, is time-sampled; nothing is written.
     """
     md = MeshData.from_mesh(mesh)
-    _refuse_point_edit(mesh)
-    _write(mesh.GetFaceVertexIndicesAttr(), np.asarray(representative, np.int64)[md.indices])
+    per_point, _ = _refuse_point_edit(mesh)
+    targets = _FaceTargets(mesh)
+    _refuse_time_samples(mesh, targets.attrs() + [p.values_attr for p in per_point])
+    welded = MeshData(md.points, md.counts, np.asarray(representative, np.int64)[md.indices])
+    _write(mesh.GetFaceVertexIndicesAttr(), welded.indices)
+    edges = face_edges(welded)
+    repeated = np.bincount(np.repeat(np.arange(welded.num_faces), welded.counts),
+                           weights=edges[:, 0] == edges[:, 1], minlength=welded.num_faces)
+    collapsed = np.flatnonzero(welded.counts - repeated < 3)
+    if len(collapsed):
+        _apply_face_deletion(mesh, welded, collapsed, targets)
     return remove_unused_points(mesh)
 
 
+class _FaceTargets:
+    """The attributes a face deletion rewrites."""
+
+    def __init__(self, mesh: UsdGeom.Mesh) -> None:
+        primvars = mesh_primvars(mesh)
+        self.mesh = mesh
+        self.per_face = [p for p in primvars if p.interpolation == UsdGeom.Tokens.uniform]
+        self.per_corner = [p for p in primvars if p.interpolation == UsdGeom.Tokens.faceVarying]
+        self.subsets = [s for s in UsdGeom.Subset.GetAllGeomSubsets(mesh) if s.GetElementTypeAttr().Get() == 'face']
+        self.holes = mesh.GetHoleIndicesAttr() if mesh.GetHoleIndicesAttr().HasAuthoredValue() else None
+
+    def attrs(self) -> list[Usd.Attribute]:
+        """Every attribute that must not be time-sampled."""
+        mesh = self.mesh
+        return ([mesh.GetPointsAttr(), mesh.GetFaceVertexCountsAttr(), mesh.GetFaceVertexIndicesAttr()]
+                + [_target(p) for p in self.per_face + self.per_corner]
+                + [s.GetIndicesAttr() for s in self.subsets] + ([self.holes] if self.holes else []))
+
+
+def _apply_face_deletion(mesh: UsdGeom.Mesh, md: MeshData, faces: np.ndarray, targets: _FaceTargets) -> None:
+    """Write the topology, primvars, subsets and holes without ``faces`` (already checked for time samples)."""
+    keep_face = np.ones(md.num_faces, bool)
+    keep_face[faces] = False
+    keep_corner = np.repeat(keep_face, md.counts)
+    _write(mesh.GetFaceVertexCountsAttr(), md.counts[keep_face])
+    _write(mesh.GetFaceVertexIndicesAttr(), md.indices[keep_corner])
+    for pv in targets.per_face:
+        _slice_elements(mesh, pv, keep_face)
+    for pv in targets.per_corner:
+        _slice_elements(mesh, pv, keep_corner)
+    new_index = np.cumsum(keep_face) - 1
+    for attr in [s.GetIndicesAttr() for s in targets.subsets] + ([targets.holes] if targets.holes else []):
+        indices = np.asarray(attr.Get() or [], np.int64)
+        indices = indices[(indices >= 0) & (indices < md.num_faces)]
+        _write(attr, new_index[indices[keep_face[indices]]])
+
+
 def _refuse_point_edit(mesh: UsdGeom.Mesh) -> tuple[list[PrimvarData], list[Usd.Attribute]]:
-    """Refuse point edits on blend-shape or animated meshes; return the per-point primvars and attributes.
+    """Refuse point edits on blend-shape, creased or animated meshes; return the per-point primvars and attributes.
 
     Raises:
-        EditRefusedError: If the mesh has blend shapes, or an affected attribute is time-sampled.
+        EditRefusedError: If the mesh has blend shapes or subdivision corners/creases, or an affected
+            attribute is time-sampled.
     """
     binding = UsdSkel.BindingAPI(mesh.GetPrim())
     if binding.GetBlendShapeTargetsRel().GetTargets() or binding.GetBlendShapesAttr().HasAuthoredValue():
         raise EditRefusedError(f'{mesh.GetPath()}: has blend shapes (offsets are indexed by point); not editing '
                                'points')
+    if any(len(attr.Get() or []) for attr in (mesh.GetCornerIndicesAttr(), mesh.GetCreaseIndicesAttr())):
+        raise EditRefusedError(f'{mesh.GetPath()}: has subdivision corners or creases (indexed by point); not '
+                               'editing points')
     per_point = [p for p in mesh_primvars(mesh)
                  if p.interpolation in (UsdGeom.Tokens.vertex, UsdGeom.Tokens.varying)]
     extra = [a for a in (mesh.GetVelocitiesAttr(), mesh.GetAccelerationsAttr()) if a.HasAuthoredValue()]

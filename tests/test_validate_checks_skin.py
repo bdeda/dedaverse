@@ -158,3 +158,15 @@ class TestSkeleton:
         stage, _ = skinned_stage()
         UsdSkel.Skeleton(stage.GetPrimAtPath('/Asset/Skel')).GetBindTransformsAttr().Clear()
         assert _issues(stage, 'skel.transforms') == []
+
+
+class TestCopilotReviewSkin:
+    def test_influence_trim_is_opt_in(self, tmp_path):
+        from deda.core.validate import repair, select_checks  # pylint: disable=import-outside-toplevel
+        assert select_checks(['skin.influences'])[0].repair_changes_appearance
+        stage, _ = skinned_stage(element_size=6)
+        src = tmp_path / 's.usda'
+        stage.GetRootLayer().Export(str(src))
+        assert 'skin.influences' not in repair(src, profile='unity').repaired
+        assert 'skin.influences' in repair(src, tmp_path / 'b.usda', profile='unity',
+                                           include_appearance=['skin.influences']).repaired

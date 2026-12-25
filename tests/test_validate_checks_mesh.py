@@ -448,3 +448,27 @@ class TestSubdivisionScheme:
         stage = clean_mesh_stage()
         _cube(stage).GetSubdivisionSchemeAttr().Set(UsdGeom.Tokens.catmullClark)
         assert _issues(stage, 'mesh.subdivision_scheme') == []
+
+
+class TestCopilotReviewMesh:
+    def test_normals_compute_skips_time_sampled_topology(self, caplog):
+        stage = clean_mesh_stage()
+        mesh = _cube(stage)
+        mesh.GetNormalsAttr().Clear()
+        mesh.GetFaceVertexIndicesAttr().Set(mesh.GetFaceVertexIndicesAttr().Get(), 1.0)
+        with caplog.at_level(logging.WARNING):
+            assert run_repair(stage, 'mesh.normals_compute') == 0
+        assert 'time-sampled' in caplog.text and not mesh.GetNormalsAttr().HasAuthoredValue()
+
+    def test_normals_compute_respects_left_handed_orientation(self):
+        stage = clean_mesh_stage()
+        mesh = _cube(stage)
+        mesh.GetNormalsAttr().Clear()
+        mesh.CreateOrientationAttr(UsdGeom.Tokens.leftHanded)
+        run_repair(stage, 'mesh.normals_compute')
+        assert np.allclose(np.asarray(mesh.GetNormalsAttr().Get())[6], -np.array([1, 1, 1]) / np.sqrt(3), atol=1e-6)
+
+    def test_duplicate_vertices_compare_velocities(self):
+        stage, mesh = two_triangle_stage(seam=False)
+        mesh.CreateVelocitiesAttr([Gf.Vec3f(0, 0, 0)] * 3 + [Gf.Vec3f(0, 0, 1)] * 2 + [Gf.Vec3f(0, 0, 0)])  # 3, 4 move
+        assert _issues(stage, 'mesh.duplicate_vertices') == []
