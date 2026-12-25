@@ -19,7 +19,10 @@ __all__ = ['UsdViewWidget']
 
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from types import ModuleType
 from typing import List
 
 try:
@@ -34,6 +37,7 @@ from pxr.Usdviewq.stageView import StageView
 from pxr.Usdviewq.common import CameraMaskModes
 
 from ._annotation import AnnotationGlOverlay, AnnotationText
+from ._context import PointerEvent, SceneView, ViewportHooks
 from ._reticle import CameraReticleGlOverlay
 from ._slate import SlateTextGlOverlay
 
@@ -41,6 +45,21 @@ from ._reticle import CameraReticleGlOverlay
 
 
 log = logging.getLogger(__name__)
+
+# Names that viewer plugins see for mouse buttons and modifier keys
+_BUTTON_NAMES = {
+    QtCore.Qt.MouseButton.NoButton: 'none',
+    QtCore.Qt.MouseButton.LeftButton: 'left',
+    QtCore.Qt.MouseButton.RightButton: 'right',
+    QtCore.Qt.MouseButton.MiddleButton: 'middle',
+}
+_MODIFIER_NAMES = {
+    QtCore.Qt.KeyboardModifier.ShiftModifier: 'shift',
+    QtCore.Qt.KeyboardModifier.ControlModifier: 'ctrl',
+    QtCore.Qt.KeyboardModifier.AltModifier: 'alt',
+    QtCore.Qt.KeyboardModifier.MetaModifier: 'meta',
+}
+_SAVED_TEXTURE_UNITS = 8  # how many units keep their 2D and 3D textures when plugins draw
 
 
 def _log_camera_attrs_hint(view) -> None:
@@ -191,6 +210,63 @@ def _apply_viewport_gl_state():
         pass
 
 
+def _clear_gl_errors(gl: ModuleType) -> None:
+    """Forget pending OpenGL errors, which PyOpenGL would raise from the next, unrelated call."""
+    for _ in range(16):  # without a context glGetError never answers GL_NO_ERROR
+        if gl.glGetError() == gl.GL_NO_ERROR:
+            return
+
+
+def _get_gl() -> ModuleType:
+    """Return PyOpenGL's GL module. Tests replace this, since they have no OpenGL."""
+    from OpenGL import GL
+    return GL
+
+
+@contextmanager
+def _preserved_gl_state(gl: ModuleType) -> Iterator[tuple[int, int, int, int]]:
+    """Put back the OpenGL state that viewer plugins may change, also after an exception.
+
+    Covers the program, the framebuffers, the active texture unit, the 2D and 3D textures of the first
+    ``_SAVED_TEXTURE_UNITS`` units, and whether blending, depth testing and depth writes are on.
+
+    Args:
+        gl: PyOpenGL's GL module.
+
+    Yields:
+        The current viewport, ``(x, y, width, height)``.
+    """
+    _clear_gl_errors(gl)
+    program = int(gl.glGetIntegerv(gl.GL_CURRENT_PROGRAM))
+    draw_framebuffer = int(gl.glGetIntegerv(gl.GL_DRAW_FRAMEBUFFER_BINDING))
+    read_framebuffer = int(gl.glGetIntegerv(gl.GL_READ_FRAMEBUFFER_BINDING))
+    capabilities = {name: bool(gl.glIsEnabled(name)) for name in (gl.GL_BLEND, gl.GL_DEPTH_TEST)}
+    depth_mask = bool(gl.glGetBooleanv(gl.GL_DEPTH_WRITEMASK))
+    active_texture = int(gl.glGetIntegerv(gl.GL_ACTIVE_TEXTURE))
+    textures = []
+    for unit in range(gl.GL_TEXTURE0, gl.GL_TEXTURE0 + _SAVED_TEXTURE_UNITS):
+        gl.glActiveTexture(unit)
+        textures.append((unit, int(gl.glGetIntegerv(gl.GL_TEXTURE_BINDING_2D)),
+                         int(gl.glGetIntegerv(gl.GL_TEXTURE_BINDING_3D))))
+    gl.glActiveTexture(active_texture)
+    viewport = tuple(int(value) for value in gl.glGetIntegerv(gl.GL_VIEWPORT))
+    try:
+        yield viewport
+    finally:
+        _clear_gl_errors(gl)
+        gl.glUseProgram(program)
+        gl.glBindFramebuffer(gl.GL_DRAW_FRAMEBUFFER, draw_framebuffer)
+        gl.glBindFramebuffer(gl.GL_READ_FRAMEBUFFER, read_framebuffer)
+        for name, enabled in capabilities.items():
+            (gl.glEnable if enabled else gl.glDisable)(name)
+        gl.glDepthMask(depth_mask)
+        for unit, texture_2d, texture_3d in textures:
+            gl.glActiveTexture(unit)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, texture_2d)
+            gl.glBindTexture(gl.GL_TEXTURE_3D, texture_3d)
+        gl.glActiveTexture(active_texture)
+
+
 class _TextAnnotationOverlay(QtWidgets.QWidget):
     """Overlay widget for rendering text annotations using proper Qt rendering."""
 
@@ -294,6 +370,7 @@ class _StageView(StageView):
         super().__init__(*args, **kwargs)
         self.__draw_axis = StageView.DrawAxis
         self._axis_enabled = False
+        self.hooks = ViewportHooks(self)  # what viewer plugins draw and handle in this viewport
         self._annotation_overlay = AnnotationGlOverlay()
         self._reticle_overlay = CameraReticleGlOverlay()
         self._slate_overlay = SlateTextGlOverlay(
@@ -404,8 +481,41 @@ class _StageView(StageView):
     def DrawAxis(self, viewProjectionMatrix):
         if self._axis_enabled:
             self.__draw_axis(viewProjectionMatrix)
-        return
-    
+        # usdview calls this right after drawing the scene, so it is where plugins draw
+        if self.hooks.has_renderers:
+            self._draw_plugins()
+
+    def _draw_plugins(self) -> None:
+        """Let viewer plugins draw over the scene, beneath the camera mask and HUD."""
+        frustum = self.resolveCamera()[0].frustum
+        with _preserved_gl_state(_get_gl()) as viewport:
+            self.hooks.draw(SceneView(
+                view=frustum.ComputeViewMatrix(),
+                projection=frustum.ComputeProjectionMatrix(),
+                viewport=viewport,
+                framebuffer=self.defaultFramebufferObject()))
+
+    def _offer_to_plugins(self, kind: str, event: QtGui.QMouseEvent) -> bool:
+        """Offer a mouse event to the viewer plugins.
+
+        Args:
+            kind: ``'press'``, ``'move'`` or ``'release'``.
+            event: The mouse event.
+
+        Returns:
+            True if a plugin owns the event, so that usdview must not see it.
+        """
+        button = event.button()
+        if kind == 'move':  # a move has no button of its own: name the one that is held
+            button = next((held for held in _BUTTON_NAMES if held & event.buttons()), event.buttons())
+        modifiers = frozenset(name for key, name in _MODIFIER_NAMES.items() if event.modifiers() & key)
+        position = event.position()
+        claimed = self.hooks.dispatch(PointerEvent(
+            kind, position.x(), position.y(), _BUTTON_NAMES.get(button, 'other'), modifiers))
+        if claimed:
+            event.accept()
+        return claimed
+
     def drawHUD(self, renderer): # overriden from base class
         """We will use this to draw all overlays for annotations layers, slate layer, and hud layers.
         
@@ -694,6 +804,8 @@ class _StageView(StageView):
             event.accept()
             self.update()
             return
+        if self._offer_to_plugins('press', event):
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -727,6 +839,8 @@ class _StageView(StageView):
             event.accept()
             self.update()
             return
+        if self._offer_to_plugins('move', event):
+            return
         super().mouseMoveEvent(event)
         pos = event.position().toPoint() if hasattr(event.position(), 'toPoint') else event.pos()
         if event.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier:
@@ -754,6 +868,8 @@ class _StageView(StageView):
                 event.accept()
                 self.update()
                 return
+        if self._offer_to_plugins('release', event):
+            return
         super().mouseReleaseEvent(event)
 
     def _flip_y(self, y: float) -> float:

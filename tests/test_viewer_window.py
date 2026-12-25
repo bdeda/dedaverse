@@ -22,6 +22,7 @@ offscreen Qt platform, which has no OpenGL, so nothing is rendered; the logic is
 """
 import json
 import types
+from collections import OrderedDict
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,9 @@ pytest.importorskip('pxr.Usdviewq', reason='the viewer needs a full USD build')
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 from pxr import Sdf, Usd, UsdGeom  # noqa: E402
 
+from deda.core import _plugin  # noqa: E402
 from deda.core.viewer import _dedacam, _window  # noqa: E402
+from deda.core.viewer._context import PointerEvent, ViewerContext  # noqa: E402
 
 
 @pytest.fixture
@@ -726,3 +729,114 @@ class TestTitleAndCompare:
         assert compare.viewer_b.mask().boundingRect().left() == 100
         compare.set_split(5)
         assert compare.split == 1.0
+
+
+class TestPlugins:
+    class DockPlugin(_plugin.ViewerPlugin):
+        """Docks a panel, and records what the viewer does with it."""
+
+        def __init__(self):
+            super().__init__('TestDock')
+            self.events = []
+
+        def attach(self, context):
+            self.events.append('attach')
+            self.context = context
+            self.dock = context.add_dock(QtWidgets.QLabel('panel'), 'Test Dock',
+                                         QtCore.Qt.DockWidgetArea.LeftDockWidgetArea)
+
+        def detach(self):
+            self.events.append('detach')
+
+        def load(self):
+            self.events.append('load')
+            return super().load()
+
+    @pytest.fixture
+    def registered_plugin(self, monkeypatch):
+        """The only plugin in the registry; the process-wide registry is restored afterwards."""
+        monkeypatch.setattr(_plugin.PluginRegistry, '_registry_', OrderedDict())
+        plugin = self.DockPlugin()
+        _plugin.PluginRegistry().register(plugin)
+        return plugin
+
+    def test_attach_plugins_docks_a_test_plugin(self, window, registered_plugin):
+        assert isinstance(window.context, ViewerContext)
+        window.attach_plugins()
+        assert registered_plugin.context is window.context
+        assert window.dockWidgetArea(registered_plugin.dock) == QtCore.Qt.DockWidgetArea.LeftDockWidgetArea
+        assert window.menuBar().actions()[-1].text() == 'Plugins'
+        assert registered_plugin.events == ['attach']                    # load() is the main app's entry point
+
+    def test_opening_a_stage_emits_stage_changed(self, window, stage_file, monkeypatch):
+        entity = types.SimpleNamespace(rootdir=str(stage_file.parent), project=types.SimpleNamespace(name='Show'))
+        monkeypatch.setattr(_window.Project, 'from_path', lambda path: entity)
+        seen = []
+        window.context.stageChanged.connect(lambda stage: seen.append(
+            (stage, window.context.stage, window.context.content_root, window.context.frame,
+             window._playbar.frameRange())))
+        window._open_path(str(stage_file))
+        stage = window._viewer.stage
+        assert seen == [(stage, stage, stage_file.parent, 1, (1, 10))]
+        window._on_open_recent_file(str(stage_file))
+        assert len(seen) == 2
+
+    def test_a_stage_that_does_not_open_emits_nothing(self, window, tmp_path):
+        stages = []
+        window.context.stageChanged.connect(stages.append)
+        window._open_path(str(tmp_path / 'missing.usda'))
+        assert stages == []
+
+    def test_comparing_changes_the_mode_but_not_the_stage(self, window, stage_file):
+        window._open_path(str(stage_file))
+        stage = window.context.stage
+        stages, modes = [], []
+        window.context.stageChanged.connect(stages.append)
+        window.context.modeChanged.connect(modes.append)
+        assert window.compare_files(str(stage_file), str(stage_file))
+        window._exit_ab_compare()
+        assert modes == ['ab', '3d']
+        assert stages == [] and window.context.stage is stage
+
+    def test_mode_changed_is_emitted_only_on_a_change(self, window, stage_file, png_sequence):
+        modes = []
+        window.context.modeChanged.connect(lambda mode: modes.append((mode, window.mode)))
+        window._open_path(str(stage_file))
+        assert modes == []
+        window._open_path(str(png_sequence / 'shot.0001.png'))
+        window._open_path(str(png_sequence / 'shot.0002.png'))
+        window._open_path(str(stage_file))
+        assert modes == [('2d', '2d'), ('3d', '3d')]
+
+    def test_show_frame_moves_the_viewport_time(self, window, stage_file):
+        window._open_path(str(stage_file))
+        frames = []
+        window.context.frameChanged.connect(frames.append)
+        window.context.show_frame(4)
+        assert window._viewer.stage_view._dataModel.currentFrame == Usd.TimeCode(4)
+        assert frames == []
+
+    def test_a_failing_plugin_callback_is_reported_in_the_status_bar(self, window, qapp):
+        def broken(event):
+            raise ValueError('boom')
+
+        window.context.add_pointer_handler(broken)
+        window._viewer.stage_view.hooks.dispatch(PointerEvent('press', 1, 1, 'left', frozenset()))
+        assert window.statusBar().currentMessage() == ''                 # not while the viewport is painting
+        qapp.processEvents()
+        assert window.statusBar().currentMessage() == "Viewer plugin pointer handler removed: ValueError('boom')"
+
+    def test_close_detaches_before_the_renderer_closes(self, window, registered_plugin, monkeypatch):
+        window.attach_plugins()
+        order, view = [], window._viewer.stage_view
+        monkeypatch.setattr(view, 'makeCurrent', lambda: order.append('makeCurrent'))
+        monkeypatch.setattr(registered_plugin, 'detach', lambda: order.append('detach'))
+        monkeypatch.setattr(view, 'closeRenderer', lambda: order.append('closeRenderer'))
+        window.close()
+        assert order == ['makeCurrent', 'detach', 'closeRenderer']
+
+    def test_closing_twice_detaches_once(self, window, registered_plugin):
+        window.attach_plugins()
+        window.closeEvent(QtGui.QCloseEvent())
+        window.closeEvent(QtGui.QCloseEvent())
+        assert registered_plugin.events == ['attach', 'detach']

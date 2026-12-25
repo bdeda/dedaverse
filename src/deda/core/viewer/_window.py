@@ -32,8 +32,10 @@ from PySide6 import QtWidgets, QtCore, QtGui
 
 from pxr.Usdviewq.common import CameraMaskModes
 
+from deda.core._plugin import attach_viewer_plugins, detach_viewer_plugins
 from deda.core.types import Element, Project
 
+from ._context import ViewerContext
 from ._usd_viewer import UsdViewWidget
 
 from . import _ab_compare
@@ -232,6 +234,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self._restore_view_settings()
         self._restore_geometry()
 
+        hooks = self._viewer.stage_view.hooks
+        self.context = ViewerContext(self, hooks)  # what viewer plugins see of this window
+        self._plugins = []
+        # Queued: a renderer fails while the viewport paints, and the status bar repaints the window at once.
+        hooks.rendererFailed.connect(self.context.show_message, QtCore.Qt.ConnectionType.QueuedConnection)
+
+    def attach_plugins(self) -> None:
+        """Attach the registered viewer plugins to this window. They are detached when it closes."""
+        self._plugins = attach_viewer_plugins(self.context)
+
     def _build_menu_bar(self):
         """Create the main menu bar and menus."""
         menu_bar = self.menuBar()
@@ -412,11 +424,14 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._mode == 'ab' and mode != 'ab':
             self._ab_compare.release()
             self._compare_paths = None
+        changed = mode != self._mode
         self._mode = mode
         self._stack.setCurrentWidget({'3d': self._viewer, '2d': self._media_view, 'ab': self._ab_compare}[mode])
         self._playbar.setVisible(mode in ('3d', 'ab') or (
             self._media_view.source is not None and self._media_view.source.frame_count > 1))
         self._update_mode_actions()
+        if changed:
+            self.context.modeChanged.emit(mode)
 
     def _update_mode_actions(self):
         """Enable the menu items that belong to the current viewport."""
@@ -835,6 +850,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     start_frame, end_frame = 0, max(100, start_frame + 1)
                 self._playbar.setFrameRange(start_frame, end_frame)
                 self._playbar.setFrame(start_frame)
+                self.context.stageChanged.emit(stage)
                 self._viewer.set_dome_light_texture(self._env_texture_path)
                 self._add_to_recent_files(file_path)
             else:
@@ -1223,6 +1239,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._stop_playback()
         self._media_view.set_source(None)
         self._ab_compare.release()
+        plugins, self._plugins = self._plugins, []
+        if plugins:
+            self._viewer.stage_view.makeCurrent()  # so that they can release their OpenGL objects
+            detach_viewer_plugins(plugins)
         self._viewer.closeEvent(event)
         super().closeEvent(event)
         
