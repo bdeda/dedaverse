@@ -185,6 +185,17 @@ class TestFromPath:
             assert type(found) is type(entity) and found.name == entity.name
             assert found.prim_path == entity.prim_path
 
+    def test_metadata_usda_without_the_expected_prim_uses_the_default_prim(self, tree):
+        """A file whose prims do not mirror its location still resolves by its default prim."""
+        _, assets, _ = tree
+        path = assets.children_metadata_dir / 'Moved.usda'
+        stage = Usd.Stage.CreateNew(str(path))
+        prim = stage.DefinePrim('/Original', 'Scope')
+        Usd.ModelAPI(prim).SetKind(Kind.Tokens.group)
+        stage.SetDefaultPrim(prim)
+        stage.GetRootLayer().Save()
+        assert type(Entity.from_path(str(path))) is Collection
+
     def test_content_file_resolves_to_an_element(self, tree):
         project, _, _ = tree
         folder = project.rootdir / 'Assets' / 'Hero'
@@ -312,8 +323,74 @@ class TestCollection:
         assert [c['name'] for c in Collection('Villains', assets).get_immediate_children()] == ['Ogre']
         assert ogre.prim.IsValid() and hero.prim.IsValid()
 
+    def test_repair_metadata_keeps_deleted_and_ordered_references_matching(self, tree):
+        """A stronger layer that deletes a legacy reference must still delete it once the reference is retargeted."""
+        from pxr import Sdf
+        project, assets, hero = tree
+        _make_legacy(assets, hero)
+        legacy_ref = Sdf.Reference(_reference_to(assets, 'Hero').assetPath)
+        stronger = Sdf.Layer.CreateNew(str(project.metadata_dir / 'Stronger.usda'))
+        stronger.subLayerPaths.append('./Assets.usda')
+        spec = Sdf.CreatePrimInLayer(stronger, '/Assets/Hero')
+        spec.referenceList.deletedItems = [legacy_ref]
+        spec.referenceList.orderedItems = [legacy_ref]
+        stronger.Save()
+        assert Usd.ModelAPI(Usd.Stage.Open(stronger).GetPrimAtPath('/Assets/Hero')).GetKind() == ''
+        project._stage = None
+        assert project.repair_metadata() == 1
+        assert Usd.ModelAPI(Usd.Stage.Open(stronger).GetPrimAtPath('/Assets/Hero')).GetKind() == ''
+        assert [str(ref.primPath) for ref in spec.referenceList.deletedItems] == ['/Assets/Hero']
+        assert [str(ref.primPath) for ref in spec.referenceList.orderedItems] == ['/Assets/Hero']
+
+    @pytest.mark.parametrize('add', ['add_asset', 'add_collection'])
+    def test_recreating_a_legacy_child_replaces_its_old_reference(self, tree, add):
+        """The old reference has no prim path, so it would now bring in the file's root prim as Hero/Hero."""
+        project, assets, hero = tree
+        _make_legacy(assets, hero)
+        project._stage = None
+        again = getattr(assets, add)('Hero')
+        assert again.prim.IsValid()
+        assert [str(child.GetPath()) for child in again.prim.GetChildren()] == []
+        assert str(_reference_to(assets, 'Hero').primPath) == '/Assets/Hero'
+
+    def test_repair_metadata_without_a_metadata_dir_does_nothing(self, tmp_path):
+        assert Project(name='n', rootdir=tmp_path).repair_metadata() == 0
+
+    def test_repair_metadata_skips_unreadable_files(self, tree):
+        project, assets, hero = tree
+        _make_legacy(assets, hero)
+        broken = assets.children_metadata_dir / 'Broken.usda'
+        broken.write_text('not a usd file')
+        assert project.repair_metadata() == 1
+        assert broken.read_text() == 'not a usd file'
+
+    def test_stage_path_without_a_default_prim_is_unchanged(self, project):
+        project.stage.ClearDefaultPrim()
+        assert project.stage_path_for('/Assets/Hero') == '/Assets/Hero'
+
     def test_project_children_come_from_the_default_prim(self, tree):
         project, _, _ = tree
         names = [c['name'] for c in project.get_immediate_children()]
         assert names == ['Assets']
         assert project.get_immediate_children()[0]['type'] in ('Collection', 'Asset')
+
+
+def _make_legacy(parent, child):
+    """Rewrite a child's file and the parent's reference to it the way older versions wrote them."""
+    from pxr import Sdf
+    layer = Sdf.Layer.FindOrOpen(str(child.metadata_path))
+    layer.defaultPrim = child.prim_path
+    layer.Save()
+    layer = Sdf.Layer.FindOrOpen(str(parent.metadata_path))
+    references = layer.GetPrimAtPath(child.prim_path).referenceList
+    references.prependedItems = [Sdf.Reference(references.prependedItems[0].assetPath)]
+    layer.Save()
+
+
+def _reference_to(parent, name):
+    """The only reference that the parent's file holds for a child."""
+    from pxr import Sdf
+    layer = Sdf.Layer.FindOrOpen(str(parent.metadata_path))
+    items = list(layer.GetPrimAtPath(f'{parent.prim_path}/{name}').referenceList.GetAddedOrExplicitItems())
+    assert len(items) == 1, items
+    return items[0]
