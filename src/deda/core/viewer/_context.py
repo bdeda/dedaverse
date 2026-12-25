@@ -190,9 +190,14 @@ class ViewerContext(QtCore.QObject):
             self._window._playbar.setFrameRange(min(first, current_first), max(last, current_last))
 
     def show_frame(self, frame: int) -> None:
-        """Move the playbar to ``frame`` without emitting ``frameChanged``."""
+        """Move the playbar and the 3D viewport to ``frame`` without emitting ``frameChanged``.
+
+        Args:
+            frame: The frame to show. The playbar limits it to its range.
+        """
         with QtCore.QSignalBlocker(self._window._playbar):
             self._window._playbar.setFrame(frame)
+        self._window._viewer.set_current_frame(self._window._playbar.frame())
 
     def show_message(self, text: str) -> None:
         """Show ``text`` in the status bar for a few seconds."""
@@ -251,14 +256,14 @@ class ViewportHooks(QtCore.QObject):
                 self._captured = None
                 self._offer(handler, event)
                 return True
-            if camera_event:
+            if event.kind == 'press' and event.button == button:
+                self._captured = None  # pressed again without a release: the release was lost
+            elif camera_event:
                 return False
-            if event.kind == 'move':
-                self._offer(handler, event)
+            else:
+                if event.kind == 'move':
+                    self._offer(handler, event)
                 return True
-            if event.button != button:
-                return True
-            self._captured = None  # pressed again without a release: the release was lost
         if camera_event:
             return False
         for handler in list(self._handlers):
@@ -285,7 +290,12 @@ class ViewportHooks(QtCore.QObject):
                 log.error(f'Viewer plugin renderer failed and was removed: {err}')
                 log.exception(err)
                 self.remove_renderer(renderer)
-                self.rendererFailed.emit(str(err))
+                self.rendererFailed.emit(f'Viewer plugin renderer removed: {err!r}')
+
+    @property
+    def has_renderers(self) -> bool:
+        """Whether there is anything to draw."""
+        return bool(self._renderers)
 
     def remove_pointer_handler(self, cb: Callable[[PointerEvent], bool]) -> None:
         """Remove a mouse handler and end its drag. Does nothing if it was not added."""
@@ -307,5 +317,5 @@ class ViewportHooks(QtCore.QObject):
             log.error(f'Viewer plugin pointer handler failed and was removed: {err}')
             log.exception(err)
             self.remove_pointer_handler(handler)
-            self.rendererFailed.emit(str(err))
+            self.rendererFailed.emit(f'Viewer plugin pointer handler removed: {err!r}')
             return False

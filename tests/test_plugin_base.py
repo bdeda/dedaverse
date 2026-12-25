@@ -203,6 +203,19 @@ class TestViewerPlugin:
         assert calls == [('attach', name, context) for name in ('Broken', 'Good', 'Also')]
         assert 'Broken' in caplog.text and 'attach exploded' in caplog.text
 
+    def test_a_plugin_that_registers_another_while_attaching_does_not_break_the_rest(self, registry):
+        calls = []
+
+        class Registering(self.Recorder):
+            def attach(self, context):
+                super().attach(context)
+                registry.register(TestViewerPlugin.Recorder('Late', calls))
+
+        registry.register(Registering('First', calls))
+        registry.register(self.Recorder('Second', calls))
+        assert [p.name for p in _plugin.attach_viewer_plugins(object())] == ['First', 'Second']
+        assert registry.get('Late') is not None
+
     @pytest.mark.parametrize('error', [RuntimeError('detach exploded'), AttributeError('detach exploded')])
     def test_detach_runs_in_reverse_and_continues_after_an_error(self, caplog, error):
         calls = []

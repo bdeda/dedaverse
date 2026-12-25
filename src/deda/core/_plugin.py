@@ -463,7 +463,7 @@ def attach_viewer_plugins(context: 'ViewerContext') -> list[ViewerPlugin]:
         The plugins that attached, in the order they were attached.
     """
     attached = []
-    for plugin in PluginRegistry().iter_plugins(ViewerPlugin):
+    for plugin in list(PluginRegistry().iter_plugins(ViewerPlugin)):  # attach may register plugins
         try:
             plugin.attach(context)
         except (ImportError, ModuleNotFoundError, AttributeError) as err:

@@ -97,7 +97,9 @@ class FakeStageView:
 class FakeWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self._viewer = SimpleNamespace(stage=Usd.Stage.CreateInMemory(), stage_view=FakeStageView())
+        self.viewport_frames = []
+        self._viewer = SimpleNamespace(stage=Usd.Stage.CreateInMemory(), stage_view=FakeStageView(),
+                                       set_current_frame=self.viewport_frames.append)
         self._playbar = Playbar(parent=self)
         self.opened_entity = None
         self.stops = 0
@@ -170,7 +172,7 @@ class TestRenderers:
             hooks.draw(scene_view())
             hooks.draw(scene_view())
         assert calls == {'first': 1, 'second': 2}
-        assert messages == ['boom']
+        assert messages == ["Viewer plugin renderer removed: ValueError('boom')"]
         assert 'boom' in caplog.text
 
     def test_removed_renderer_is_not_called_and_removing_twice_is_safe(self, hooks):
@@ -187,6 +189,13 @@ class TestRenderers:
         hooks.add_renderer(seen.append)
         hooks.draw(scene_view())
         assert seen == []
+
+    def test_has_renderers_follows_adding_and_removing(self, hooks):
+        assert hooks.has_renderers is False
+        hooks.add_renderer(print)
+        assert hooks.has_renderers is True
+        hooks.remove_renderer(print)
+        assert hooks.has_renderers is False
 
 
 class TestPointer:
@@ -261,6 +270,24 @@ class TestPointer:
         assert hooks.dispatch(event('press')) is True
         assert b.kinds == ['press']
 
+    @pytest.mark.parametrize('modifier', ['alt', 'meta'])
+    def test_a_camera_press_of_the_captured_button_after_a_lost_release_ends_the_capture(self, hooks, modifier):
+        handler = Recorder(claim=True)
+        hooks.add_pointer_handler(handler)
+        hooks.dispatch(event('press'))
+        assert hooks.dispatch(event('press', 'left', modifier)) is False
+        # Alt let go before the button: the camera still needs this release to end its drag
+        assert hooks.dispatch(event('release')) is False
+        assert handler.kinds == ['press', 'release']
+
+    def test_a_camera_press_of_another_button_keeps_the_capture(self, hooks):
+        handler = Recorder(claim=True)
+        hooks.add_pointer_handler(handler)
+        hooks.dispatch(event('press'))
+        assert hooks.dispatch(event('press', 'right', 'alt')) is False
+        assert hooks.dispatch(event('move')) is True
+        assert handler.kinds == ['press', 'move']
+
     def test_removing_the_capturing_handler_ends_the_capture(self, hooks):
         a, b = Recorder(claim=True), Recorder()
         hooks.add_pointer_handler(a)
@@ -312,7 +339,7 @@ class TestPointer:
         hooks.dispatch(event('release'))
         hooks.dispatch(event('press'))
         assert len(calls) == 1
-        assert messages == ['boom']
+        assert messages == ["Viewer plugin pointer handler removed: ValueError('boom')"]
         assert good.kinds == ['press', 'release', 'press']
         assert 'boom' in caplog.text
 
@@ -327,7 +354,7 @@ class TestPointer:
         hooks.add_pointer_handler(other)
         hooks.dispatch(event('press'))
         assert hooks.dispatch(event('move')) is True
-        assert messages == ['lost']
+        assert messages == ["Viewer plugin pointer handler removed: RuntimeError('lost')"]
         assert hooks.dispatch(event('move')) is False
         assert other.kinds == ['move']
 
@@ -354,6 +381,12 @@ class TestContext:
         assert window._playbar._frame_label.text() == '42'
         assert frames == [] and playbar_frames == []
         assert not window._playbar.signalsBlocked()
+
+    def test_show_frame_moves_the_stage_time_to_the_clamped_playbar_frame(self, context, window):
+        window._playbar.setFrameRange(1, 10)
+        context.show_frame(7)
+        context.show_frame(99)
+        assert window.viewport_frames == [7, 10]
 
     def test_show_frame_leaves_blocked_signals_blocked(self, context, window):
         window._playbar.blockSignals(True)
