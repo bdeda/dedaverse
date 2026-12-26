@@ -72,7 +72,7 @@ closer than `1e-6·d` coincide. Skin weights may differ from 1 by `1e-3`.
 | `mesh.uvs` | No UV set, too many UV sets, faces with zero UV area | error / warning | — |
 | `mesh.extent` | Extent missing or stale | warning | Recompute |
 | `mesh.budget` | Triangles over the profile budget | warning | — |
-| `material.unbound` | Rendered gprims with no material (directly, inherited or on every subset). Instances are tested where they are placed, so bindings on the instance count | warning | — |
+| `material.unbound` | Rendered gprims with no material (directly, inherited, or through bound subsets that cover every rendered face; `holeIndices` faces are exempt on subdivision meshes). Instances are tested where they are placed, so bindings on the instance count | warning | — |
 | `material.textures` | `UsdUVTexture` files that don't resolve (UDIM sets are skipped) | error | — |
 | `skin.binding` | Skinned mesh without a skeleton; no `geomBindTransform` | error / warning | — |
 | `skin.indices` | Joint indices/weights not sized for the points; indices out of range of the joints | error | — |
@@ -92,9 +92,10 @@ Meshes inside instances are checked (and reported) once, at their prototype.
   which stops renderers subdividing, and `skin.influences`, which changes deformation) run only when named in
   `include_appearance` / `--include-appearance`. `--repair` alone never changes how an asset looks.
 - Animated (time-sampled) geometry is never edited: the mesh is skipped with a warning and stays in the report.
-- Point edits (weld, unused-point removal) are refused on meshes with blend shapes or subdivision corners/creases,
-  which are indexed by point; the mesh is skipped with a warning. `velocities` and `accelerations` are kept in
-  step, and points that differ in them are not welded. Face deletion also remaps `holeIndices` and face subsets.
+- Point edits (weld, unused-point removal) are refused on meshes with blend shapes, subdivision corners/creases or
+  point/edge `GeomSubset`s, which are indexed by point; the mesh is skipped with a warning.
+  `velocities` and `accelerations` are kept in step, and points that differ in them are not welded. Face deletion
+  also remaps `holeIndices` and face subsets.
 - Flattening keeps only the selected variant of each variant set. `RepairResult.notes` (and `note:` lines from the
   command) list every variant set that lost variants.
 - Texture files inside a source `.usdz` whose names would land outside the output folder are not extracted.
