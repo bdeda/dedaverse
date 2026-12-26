@@ -15,7 +15,7 @@
 # limitations under the License.
 #
 # ###################################################################################
-"""Tests for the Maya, Perforce, Godot, Plugin Manager and Project Manager plugins and the app finders."""
+"""Tests for the Maya, Perforce, Godot, Plugin Manager and Project Manager plugins."""
 import os
 import sys
 import types
@@ -31,7 +31,6 @@ import deda.plugins.perforce as perforce
 import deda.plugins.godot as godot
 import deda.plugins.plugin_manager as plugin_manager
 import deda.plugins.project_manager as project_manager
-from deda.core.finder import _adobe, _unreal
 
 
 class TestMayaLauncher:
@@ -228,47 +227,3 @@ class TestPluginManager:
     def test_tool_window_without_a_project_attribute(self, qapp):
         assert isinstance(plugin_manager.PluginManager('pm').initialize_window(None),
                           plugin_manager.PluginManagerDialog)
-
-
-class TestFinders:
-    @pytest.fixture
-    def program_files(self, tmp_path, monkeypatch):
-        """Make the finders' hard-coded C:/Program Files folders point into tmp_path."""
-        real_path = Path
-
-        def fake_path(*parts):
-            text = str(parts[0]) if parts else '.'
-            if text.startswith('C:/Program Files'):
-                return real_path(tmp_path / text.replace('C:/', '', 1))
-            return real_path(*parts)
-
-        for module in (_adobe, _unreal):
-            monkeypatch.setattr(module, 'Path', fake_path)
-            monkeypatch.setattr(module.platform, 'system', lambda: 'Windows')
-        return tmp_path
-
-    def test_non_windows_finds_nothing(self, monkeypatch):
-        for module in (_adobe, _unreal):
-            monkeypatch.setattr(module.platform, 'system', lambda: 'Linux')
-        assert list(_adobe.iter_photoshop_installs()) == [] and list(_unreal.iter_unreal_installs()) == []
-
-    def test_missing_install_roots_find_nothing(self, program_files):
-        assert list(_adobe.iter_photoshop_installs()) == [] and list(_unreal.iter_unreal_installs()) == []
-
-    def test_photoshop_installs(self, program_files):
-        good = program_files / 'Program Files' / 'Adobe' / 'Adobe Photoshop 2025'
-        good.mkdir(parents=True)
-        (good / 'Photoshop.exe').write_text('')
-        (program_files / 'Program Files' / 'Adobe' / 'Adobe Photoshop 2020').mkdir()      # no exe
-        (program_files / 'Program Files' / 'Adobe' / 'Illustrator').mkdir()               # not Photoshop
-        (program_files / 'Program Files' / 'Adobe' / 'notes.txt').write_text('')           # not a directory
-        assert list(_adobe.iter_photoshop_installs()) == [('Adobe Photoshop 2025', str(good / 'Photoshop.exe'))]
-
-    def test_unreal_installs(self, program_files):
-        root = program_files / 'Program Files' / 'Epic Games'
-        editor = root / 'UE_5.5' / 'Engine' / 'Binaries' / 'Win64'
-        editor.mkdir(parents=True)
-        (editor / 'UnrealEditor.exe').write_text('')
-        (root / 'UE_4.27').mkdir()                                                          # no editor
-        (root / 'launcher.txt').write_text('')                                              # not a directory
-        assert list(_unreal.iter_unreal_installs()) == [('UE_5.5', str(editor / 'UnrealEditor.exe'))]

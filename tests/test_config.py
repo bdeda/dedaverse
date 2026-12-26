@@ -246,6 +246,16 @@ class TestProjectConfig(unittest.TestCase):
             self.assertIsNotNone(project)
             self.assertEqual(project.name, 'TestProject')
             self.assertEqual(project.cfg_path.replace('\\', '/'), cfg_path.replace('\\', '/'))
+            # Older config files have no validation_profile key.
+            self.assertIsNone(project.validation_profile)
+
+    def test_project_config_validation_profile_round_trip(self):
+        """validation_profile is saved and loaded with the project."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            project = ProjectConfig(name='P', rootdir=tmpdir, validation_profile='unity')
+            project.save()
+            loaded = ProjectConfig.load(tmpdir)
+            self.assertEqual(loaded.validation_profile, 'unity')
 
 
 class TestUserConfig(unittest.TestCase):
