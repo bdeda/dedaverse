@@ -41,6 +41,21 @@ def _import_deda_core() -> None:
     import deda.core._plugin  # noqa: F401
     import deda.core._types  # noqa: F401
     import deda.core.finder  # noqa: F401
+    import deda.core.validate  # noqa: F401
+    import deda.core.validate._profiles  # noqa: F401
+    import deda.core.validate.__main__  # noqa: F401
+    import deda.core.validate._cli  # noqa: F401
+    import deda.core.validate._geom  # noqa: F401
+    import deda.core.validate._mesh_edit  # noqa: F401
+    import deda.core.validate._registry  # noqa: F401
+    import deda.core.validate._runner  # noqa: F401
+    import deda.core.validate._types  # noqa: F401
+    import deda.core.validate.checks  # noqa: F401
+    import deda.core.validate.checks._material  # noqa: F401
+    import deda.core.validate.checks._mesh  # noqa: F401
+    import deda.core.validate.checks._skin  # noqa: F401
+    import deda.core.validate.checks._stage  # noqa: F401
+    import deda.core.validate.checks._usd_builtin  # noqa: F401
     import deda.core.finder._blender  # noqa: F401
     import deda.core.ai  # noqa: F401
     import deda.core.ai.uv_seams  # noqa: F401
@@ -102,6 +117,11 @@ def _import_deda_plugins() -> None:
     import deda.plugins.photoshop  # noqa: F401
     import deda.plugins.plugin_manager  # noqa: F401
     import deda.plugins.project_manager  # noqa: F401
+    import deda.plugins.storyboard  # noqa: F401
+    import deda.plugins.storyboard._model  # noqa: F401
+    import deda.plugins.storyboard._script  # noqa: F401
+    import deda.plugins.storyboard._store  # noqa: F401
+    import deda.plugins.storyboard._timeline  # noqa: F401
     import deda.plugins.substance  # noqa: F401
     import deda.plugins.zbrush  # noqa: F401
 
