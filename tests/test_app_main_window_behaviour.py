@@ -212,6 +212,26 @@ class TestHelpers:
     def test_python_launch_parsing(self, window, command, expected, use_env):
         assert window._parse_python_launch(command) == (expected, use_env)
 
+    @pytest.mark.parametrize('command, windows, expected', [
+        ('python "C:/My Tools/run.py" --x', True, ['python', 'C:/My Tools/run.py', '--x']),
+        ('python C:\\Tools\\run.py --a="b c"', True, ['python', 'C:\\Tools\\run.py', '--a=b c']),
+        ("python C:/Ben's/run.py", True, ['python', "C:/Ben's/run.py"]),
+        ("python '/my tools/run.py' a\\ b", False, ['python', '/my tools/run.py', 'a b']),
+        ('python "unclosed', False, None), ('python "unclosed', True, None), ('', True, []),
+    ])
+    def test_splitting_a_command_keeps_quoted_parts_together(self, command, windows, expected):
+        assert mw._split_command(command, windows) == expected
+
+    def test_python_launch_of_an_unclosed_quote_is_left_to_the_shell(self, window):
+        assert window._parse_python_launch('python "x.py') == (None, False)
+
+    @pytest.mark.parametrize('path, windows, expected', [
+        (r'C:\My Film\R&D\a.usda', True, r'"C:\My Film\R&D\a.usda"'),
+        ("/my film/it's.usda", False, "'/my film/it'\"'\"'s.usda'"),
+    ])
+    def test_quoting_a_path_for_the_shell(self, path, windows, expected):
+        assert mw._quote_for_shell(path, windows) == expected
+
     def test_collecting_usd_dependencies_follows_references_and_sublayers(self, tmp_path):
         (tmp_path / 'sub').mkdir()
         leaf = Sdf.Layer.CreateNew(str(tmp_path / 'sub' / 'leaf.usda'))

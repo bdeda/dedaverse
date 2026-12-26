@@ -35,9 +35,11 @@ everything else is skipped by :func:`is_ready_to_run`:
 - ``Ready-for-Review`` — work is done; a human must verify before continuing.
 - ``Closed`` / ``Resolved`` — terminal; no further action.
 
-Status mutation is currently human-managed — edit ``status:`` in the
-front-matter. Auto-writeback from the runner (``Open`` → ``In-Progress``
-on dispatch, etc.) is a follow-up.
+The server writes ``status:`` in the front-matter with :func:`set_task_status`
+so that a task runs once: ``In-Progress`` before it runs, then
+``Ready-for-Review``, or ``Blocked`` if the run failed. To run a task again,
+set it back to ``Open``. A task left ``In-Progress`` by a server that was
+stopped is not run again by itself, because its work may be half done.
 """
 
 import logging
@@ -49,7 +51,7 @@ from pathlib import Path
 
 from . import _config
 
-__all__ = ['Task', 'TaskStatus', 'discover_tasks', 'is_ready_to_run']
+__all__ = ['Task', 'TaskStatus', 'discover_tasks', 'is_ready_to_run', 'set_task_status']
 
 
 log = logging.getLogger(__name__)
@@ -101,6 +103,7 @@ class Task:
         status: Lifecycle state. Defaults to :attr:`TaskStatus.OPEN`.
         metadata: Remaining front-matter keys plus ``attachments`` — a
             list of absolute path strings for non-``task.md`` sibling files.
+        path: The task's ``task.md``. ``None`` if it was not read from a file.
     """
 
     id: str
@@ -109,6 +112,7 @@ class Task:
     template: str | None = None
     status: TaskStatus = TaskStatus.OPEN
     metadata: dict[str, object] = field(default_factory=dict)
+    path: Path | None = None
 
 
 def _parse_front_matter(text: str) -> tuple[dict[str, str], str]:
@@ -177,6 +181,7 @@ def _load_task(task_dir: Path) -> Task | None:
         template=template,
         status=status,
         metadata=metadata,
+        path=task_md,
     )
 
 
@@ -221,3 +226,49 @@ def is_ready_to_run(task: Task, now: datetime | None = None) -> bool:
     """
     del now  # reserved for the real scheduling policy
     return task.status is TaskStatus.OPEN
+
+
+def set_task_status(task: Task, status: TaskStatus, expected: TaskStatus | None = None) -> bool:
+    """Change a task's status in its ``task.md`` and leave the rest of the file as it is.
+
+    Args:
+        task: The task. Its ``status`` is updated to what the file says.
+        status: The new status.
+        expected: Change it only if the file still has this status, so that an edit made since the task was
+            read is not lost.
+
+    Returns:
+        ``False`` if the task no longer had the expected status.
+
+    Raises:
+        OSError: If the file cannot be read or written.
+    """
+    text = ''
+    if task.path is not None:
+        with open(task.path, encoding='utf-8', newline='') as handle:
+            text = handle.read()
+        task.status = TaskStatus.parse(_parse_front_matter(text)[0].get('status'))
+    if expected is not None and task.status is not expected:
+        return False
+    if task.path is not None:
+        with open(task.path, 'w', encoding='utf-8', newline='') as handle:
+            handle.write(_with_status(text, status))
+    task.status = status
+    return True
+
+
+def _with_status(text: str, status: TaskStatus) -> str:
+    """Return the text of a ``task.md`` with ``status:`` set in its front-matter, adding what is missing."""
+    lines = text.splitlines(keepends=True)
+    newline = '\r\n' if lines and lines[0].endswith('\r\n') else '\n'
+    entry = f'status: {status.value}{newline}'
+    fences = [index for index, line in enumerate(lines) if line.rstrip('\r\n') == '---']
+    if len(fences) < 2 or fences[0] != 0:
+        return f'---{newline}{entry}---{newline}{text}'
+    end = fences[1]
+    known = [index for index in range(1, end) if lines[index].partition(':')[0].strip() == 'status']
+    for index in known:
+        lines[index] = entry
+    if not known:
+        lines.insert(end, entry)
+    return ''.join(lines)
