@@ -6,6 +6,7 @@ Implemented in `src/deda/plugins/storyboard/`. Tests: `tests/test_storyboard_*.p
 
 ```
 {project_root}/Sequences/SQ010/edit/SQ010_edit_cut_v012.json     the cut (numbered versions, never overwritten)
+{project_root}/Sequences/SQ010/audio/SQ010_audio_door_v001.wav   sound files added from outside the project
 {project_root}/Sequences/SQ010/SH0040/boards/                    plates
 {project_root}/Sequences/SQ010/SH0040/previz/                    blockout
 {project_root}/Sequences/SQ010/SH0040/final/                     final takes
@@ -55,6 +56,12 @@ Abbreviated example (each shot also has `description`, `stage_active`, `takes`, 
 - Stage shown per shot (`resolve_stage`): `best` is the highest of final (a picked take), blockout (not rejected),
   boards (a playing plate). A named stage falls back downward only.
 - Split and merge refuse shots that have a blockout or takes, so generated work is never dropped silently.
+
+## Takes and what they were made from
+
+A take has two optional fields besides `inputs`: `shot_frames` (the shot's length when it was made) and `kept` (changes
+a person accepted without rebuilding). Files without them still load, so `schema` stays `1`. The rules are in
+[SKETCHING.md](SKETCHING.md#out-of-date-work).
 
 ## Script parsing
 
