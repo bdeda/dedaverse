@@ -20,6 +20,7 @@ import sys
 import types
 
 import numpy as np
+import PySide6
 import pytest
 from PySide6 import QtCore, QtGui, QtTest
 
@@ -238,6 +239,8 @@ class TestVideoSource:
 
     def test_missing_multimedia_is_reported(self, monkeypatch):
         monkeypatch.setitem(sys.modules, 'PySide6.QtMultimedia', None)
+        # Once imported by any other test, it is also an attribute of the package.
+        monkeypatch.delattr(PySide6, 'QtMultimedia', raising=False)
         with pytest.raises(_media.MediaError, match='QtMultimedia'):
             _media.VideoSource('whatever.mp4')
 
