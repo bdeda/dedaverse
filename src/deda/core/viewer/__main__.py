@@ -24,6 +24,7 @@ import logging
 import click
 from PySide6 import QtCore, QtGui, QtWidgets
 
+import deda.core
 import deda.log
 from deda.app import Application
 from deda.app import _main_window as _app_main_window
@@ -35,6 +36,18 @@ log = logging.getLogger('deda.core.viewer')
 # Splash size and text (temp image; replace with branded asset later)
 _SPLASH_WIDTH = 420
 _SPLASH_HEIGHT = 220
+
+
+def _import_plugins() -> None:
+    """Import the plugin modules, which register themselves. A failure is logged and the viewer still opens.
+
+    The plugins are not loaded, because load() is where they add to the main application.
+    """
+    try:
+        deda.core.initialize()
+    except (Exception, SystemExit) as err:  # a plugin folder can hold scripts that exit when imported
+        log.error(f'Failed to import plugins: {err}')
+        log.exception(err)
 
 
 def _make_splash_pixmap() -> QtGui.QPixmap:
@@ -88,8 +101,10 @@ def viewer(usd_path):
     splash = QtWidgets.QSplashScreen(splash_pix, QtCore.Qt.WindowType.WindowStaysOnTopHint)
     splash.show()
     QtWidgets.QApplication.processEvents()
+    _import_plugins()
     w = _window.MainWindow()
     w.show()
+    w.attach_plugins()
     splash.finish(w)
     if usd_path:
         path_str = str(Path(usd_path).resolve())
