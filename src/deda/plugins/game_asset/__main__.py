@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     options = OptimizeOptions(target_tris=args.tris, texture_size=args.texture_size,
                               normal_convention=args.normals, margin_px=args.margin, uv_method=args.uv,
                               use_gpu=not args.cpu, export_fbx=not args.no_fbx, export_glb=not args.no_glb,
-                              keep_blend=args.keep_blend)
+                              keep_blend=args.keep_blend, validate_source=not args.no_validate)
     try:
         options.validate()
     except OptimizeError as err:
@@ -77,6 +77,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--no-fbx', action='store_true', help='do not write the FBX')
     parser.add_argument('--no-glb', action='store_true', help='do not write the GLB')
     parser.add_argument('--keep-blend', action='store_true', help='also save the working .blend')
+    parser.add_argument('--no-validate', action='store_true',
+                        help='skip the technical checks on USD sources (deda.core.validate)')
     parser.add_argument('--blender', type=Path, help='Blender executable (default: auto-detect)')
     parser.add_argument('-v', '--verbose', action='store_true', help="print Blender's output")
     return parser
