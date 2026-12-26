@@ -216,8 +216,6 @@ class TestUserConfig:
 
 
 class TestLayeredConfig:
-    @pytest.mark.xfail(strict=True, raises=AttributeError,
-                       reason='LayeredConfig.instance() creates the singleton without running __init__')
     def test_instance_on_a_fresh_singleton_is_initialised(self):
         assert LayeredConfig.instance().user is not None
 
