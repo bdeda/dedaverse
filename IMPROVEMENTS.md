@@ -108,8 +108,6 @@ if platform.system() == 'Windows' and os.getenv('WING_DEBUG'):
 
 **Applied to:**
 - `src/dedaverse/__main__.py`
-- `src/deda/core/_photos.py`
-- `src/deda/core/_amazon_photos.py`
 
 ### 8. Incomplete Error Handling in Plugin Loading
 **Location:** `src/deda/app/_app.py:68-72`
