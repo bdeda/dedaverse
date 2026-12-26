@@ -57,6 +57,13 @@ class TestCli:
         out = capsys.readouterr().out
         assert '700000 -> 12000 tris' in out and 'wrote' in out and 'warning: careful' in out
 
+    def test_no_validate_flag(self, tmp_path):
+        with patch.object(cli, 'optimize', side_effect=fake_optimize) as run:
+            assert cli.main([str(tmp_path / 'a.usdz'), '--no-validate']) == 0
+            assert run.call_args[0][2].validate_source is False
+            assert cli.main([str(tmp_path / 'a.usdz')]) == 0
+            assert run.call_args[0][2].validate_source is True
+
     def test_output_directories(self, tmp_path):
         with patch.object(cli, 'optimize', side_effect=fake_optimize) as run:
             assert cli.main([str(tmp_path / 'a.usdz'), '-o', str(tmp_path / 'out')]) == 0

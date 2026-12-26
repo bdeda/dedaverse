@@ -537,6 +537,7 @@ When you commit and push to a branch or PR:
 ### 16. References
 
 - **[docs/ASSET_METADATA_DESIGN.md](docs/ASSET_METADATA_DESIGN.md)** - Directory structure and USD metadata file layout for `.dedaverse` and asset content folders; keep agentic and manual code changes aligned with this design
+- **[docs/VALIDATION.md](docs/VALIDATION.md)** - Technical asset checks (`deda.core.validate`, `dedaverse validate`): profiles, checks, repair rules; run them on assets before sending them downstream
 - **[docs/pipeline/](docs/pipeline/README.md)** - Production pipeline guide (visual development through editorial) and [Project Roles](docs/pipeline/08_PROJECT_ROLES.md) for the human Director + agent team
 - **[.github/skills/](.github/skills/README.md)** - Production role skills for agents (see [Production Role Skills](#-production-role-skills))
 - **BRANCHING_STRATEGY.md** - Git branching workflow; use this when creating branches and PRs
