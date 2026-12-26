@@ -487,3 +487,51 @@ class TestEditHistory:
             history.redo(make_cut())
         with pytest.raises(ValueError):
             EditHistory(limit=0)
+
+
+class TestRejectBadArgumentsBeforeChanging:
+    """Bad arguments must raise without leaving the cut half edited."""
+
+    @pytest.mark.parametrize('index', [1.5, True, '1'])
+    def test_move_shot_rejects_non_integer_positions_and_keeps_every_shot(self, index):
+        cut = make_cut((10, 10, 10))
+        with pytest.raises(ValueError):
+            move_shot(cut, 'SH0020', index)
+        assert [s.id for s in cut.shots] == ['SH0010', 'SH0020', 'SH0030']
+
+    @pytest.mark.parametrize('start', [1.5, True, '3'])
+    def test_move_plate_rejects_non_integer_starts(self, start):
+        cut = make_cut((30,))
+        with pytest.raises(ValueError):
+            move_plate(cut, 'SH0010', 'p0', start)
+        assert cut.shots[0].plates[0].start == 0
+
+    @pytest.mark.parametrize('delta', [0.5, True, '1'])
+    def test_roll_edit_rejects_non_integer_deltas(self, delta):
+        cut = make_cut((10, 20))
+        with pytest.raises(ValueError):
+            roll_edit(cut, 'SH0010', delta)
+        assert [s.duration for s in cut.shots] == [10, 20]
+
+    @pytest.mark.parametrize('frame,new_id', [(1.5, 'SH0015'), (True, 'SH0015'), (5, ''), (5, None)])
+    def test_split_shot_rejects_bad_arguments_without_moving_plates(self, frame, new_id):
+        cut = make_cut((20,))
+        cut.shots[0].plates.append(Plate(id='b', file='b.png', start=10))
+        with pytest.raises(ValueError):
+            split_shot(cut, 'SH0010', frame, new_id)
+        assert [p.start for p in cut.shots[0].plates] == [0, 10] and len(cut.shots) == 1
+
+    @pytest.mark.parametrize('frame', [5.5, True])
+    def test_split_plate_rejects_non_integer_frames(self, frame):
+        cut = make_cut((30,))
+        with pytest.raises(ValueError):
+            split_plate(cut, 'SH0010', 'p0', frame)
+        assert len(cut.shots[0].plates) == 1
+
+    def test_split_plate_rejects_ids_already_used_anywhere_in_the_cut(self):
+        cut = make_cut((30, 30))
+        with pytest.raises(ValueError, match='already used'):
+            split_plate(cut, 'SH0010', 'p0', 10, new_plate_id='p0')       # the source plate itself
+        with pytest.raises(ValueError, match='already used'):
+            split_plate(cut, 'SH0010', 'p0', 10, new_plate_id='p1')       # a plate in another shot
+        assert len(cut.shots[0].plates) == 1 and validate_cut(cut) == []
