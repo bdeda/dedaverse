@@ -19,8 +19,9 @@
 from pathlib import Path
 
 import pytest
-from pxr import Kind, Usd
+from pxr import Kind, Sdf, Usd, Vt
 
+from deda.core._config import ProjectConfig
 from deda.core.types._asset import Asset
 from deda.core.types._collection import Collection
 from deda.core.types._element import Element
@@ -205,8 +206,71 @@ class TestFromPath:
         found = Entity.from_path(str(content))
         assert isinstance(found, Element) and found.name == 'hero_model'
 
+    def test_content_file_parents_have_their_real_types(self, tree):
+        project, assets, _ = tree
+        ogre = assets.add_collection('Villains').add_asset('Ogre')
+        found = Entity.from_path(str(_content_file(project, 'Assets/Villains/Ogre')))
+        chain = [found.parent, found.parent.parent, found.parent.parent.parent, found.parent.parent.parent.parent]
+        assert [(type(e), e.name) for e in chain[:3]] == [
+            (Asset, 'Ogre'), (Collection, 'Villains'), (Collection, 'Assets')]
+        assert chain[3] is project
+        assert chain[0].prim_path == ogre.prim_path
+
     def test_usda_outside_any_project_is_none(self, tmp_path):
         stray = tmp_path / 'stray.usda'
+        stray.write_text('#usda 1.0\n')
+        assert Entity.from_path(str(stray)) is None
+
+
+class TestProjectFileLookup:
+    """Which .usda in .dedaverse is the project's, when collections and user settings sit next to it."""
+
+    @pytest.mark.parametrize('reverse', [False, True])
+    def test_project_found_whatever_the_directory_order(self, tree, monkeypatch, reverse):
+        project, assets, _ = tree
+        iterdir = Path.iterdir
+        monkeypatch.setattr(Path, 'iterdir', lambda self: iter(sorted(iterdir(self), reverse=reverse)))
+        assert Entity.from_path(str(project.rootdir)) is project
+        assert Entity.from_path(str(assets.metadata_path)).project is project
+        assert Entity.from_path(str(_content_file(project, 'Assets/Hero'))).project is project
+
+    def test_project_config_decides(self, tree):
+        """Two files look like projects (a renamed project leaves its old file): project.cfg names the current one."""
+        project, _, _ = tree
+        current = Project.create(name='New', rootdir=project.rootdir)
+        current.add_collection('Props')
+        ProjectConfig(name='Anything', rootdir=str(project.rootdir), prim_name='New').save()
+        assert Entity.from_path(str(project.rootdir)) is current
+
+    @pytest.mark.parametrize('text', ['not json', '{}', '[]', '{"name": "x", "rootdir": "", "prim_name": "Gone"}'])
+    def test_unusable_project_config_is_ignored(self, tree, text):
+        project, _, _ = tree
+        (project.metadata_dir / 'project.cfg').write_text(text)
+        assert Entity.from_path(str(project.rootdir)) is project
+
+    def test_project_without_children_beside_an_orphan_is_found_by_directory_name(self, tmp_path):
+        project = Project.create(name='My Film', rootdir=tmp_path / 'My Film')
+        project.add_collection('Assets')
+        project.remove_child('Assets')      # leaves Assets.usda on disk
+        assert Entity.from_path(str(project.rootdir)) is project
+
+    def test_undecidable_project_file_is_none_with_a_warning(self, tmp_path, caplog):
+        project = Project.create(name='Film', rootdir=tmp_path / 'elsewhere')
+        project.add_collection('Assets')
+        project.remove_child('Assets')
+        assert Entity.from_path(str(project.rootdir)) is None
+        assert 'Assets.usda, Film.usda' in caplog.text
+
+    def test_unreadable_metadata_file_is_skipped(self, tree):
+        project, _, _ = tree
+        (project.metadata_dir / 'Broken.usda').write_text('#usda 1.0\n(((')
+        assert Entity.from_path(str(project.rootdir)) is project
+
+    def test_dedaverse_dir_without_usda_files_is_none(self, tmp_path):
+        (tmp_path / '.dedaverse').mkdir()
+        assert Entity.from_path(str(tmp_path)) is None
+        stray = tmp_path / 'art' / 'a.usda'
+        stray.parent.mkdir()
         stray.write_text('#usda 1.0\n')
         assert Entity.from_path(str(stray)) is None
 
@@ -237,6 +301,41 @@ class TestProject:
         assert project.get_collection_sort_order(assets.prim_path) == ['b', 'a']
         assert project.get_collection_sort_order('/nothing') is None
         assert project.user_settings_path.is_file()
+
+    def test_sort_order_is_stored_on_the_composed_prim(self, tree):
+        project, assets, _ = tree
+        villains = assets.add_collection('Villains')
+        project.set_collection_sort_order(villains.prim_path, ['b', 'a'])
+        assert list(villains.prim.GetCustomDataByKey('sort_order')) == ['b', 'a']
+        assert [p.GetName() for p in project.stage.GetPseudoRoot().GetAllChildren()] == ['Proj']
+        saved = Sdf.Layer.OpenAsAnonymous(str(project.user_settings_path))
+        assert saved.GetPrimAtPath('/Proj/Assets/Villains').customData['sort_order'] == ['b', 'a']
+
+    def test_sort_order_saved_by_older_versions_is_read_then_moved(self, tree):
+        project, assets, _ = tree
+        villains = assets.add_collection('Villains')
+        session = project.stage.GetSessionLayer()
+        for path, order in (('/Assets', ['x', 'y']), ('/Assets/Villains', ['b', 'a'])):
+            Sdf.CreatePrimInLayer(session, path).customData = {'sort_order': Vt.StringArray(order)}
+        assert project.get_collection_sort_order(villains.prim_path) == ['b', 'a']
+
+        project.set_collection_sort_order(villains.prim_path, ['a', 'b'])
+        assert project.get_collection_sort_order(villains.prim_path) == ['a', 'b']
+        assert not session.GetPrimAtPath('/Assets/Villains')
+        assert project.get_collection_sort_order(assets.prim_path) == ['x', 'y']    # the other one is untouched
+
+    def test_moving_an_old_sort_order_keeps_other_custom_data(self, tree):
+        project, assets, _ = tree
+        session = project.stage.GetSessionLayer()
+        Sdf.CreatePrimInLayer(session, '/Assets').customData = {'sort_order': Vt.StringArray(['a']), 'note': 'mine'}
+        project.set_collection_sort_order(assets.prim_path, ['b'])
+        assert dict(session.GetPrimAtPath('/Assets').customData) == {'note': 'mine'}
+
+    def test_sort_order_does_not_bring_back_a_removed_collection(self, tree):
+        project, assets, _ = tree
+        project.set_collection_sort_order(assets.prim_path, ['Hero'])
+        project.remove_child('Assets')
+        assert project.get_immediate_children() == []
 
     def test_sort_order_with_an_unusable_stored_value(self, tree):
         project, assets, _ = tree
@@ -394,3 +493,11 @@ def _reference_to(parent, name):
     items = list(layer.GetPrimAtPath(f'{parent.prim_path}/{name}').referenceList.GetAddedOrExplicitItems())
     assert len(items) == 1, items
     return items[0]
+
+
+def _content_file(project, folder):
+    """Create an empty USD art file in ``folder`` under the project root and return its path."""
+    path = project.rootdir / folder / 'art.usda'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('#usda 1.0\n')
+    return path

@@ -21,13 +21,18 @@ Entity is the base class for all asset system types (Element, Asset, etc.).
 Each entity is backed by a USD file containing its prim in the entity hierarchy.
 """
 
+import logging
 from pathlib import Path
 
-from pxr import Kind, Sdf, Usd
+from pxr import Kind, Sdf, Tf, Usd
+
+from deda.core._config import ProjectConfig, _sanitize_prim_name
 
 from ._asset_id import AssetID
 
 __all__ = ['Entity']
+
+log = logging.getLogger(__name__)
 
 
 class Entity:
@@ -308,18 +313,11 @@ def _entity_from_metadata_path(meta_path: Path) -> 'Entity | None':
     parts = list(rel.parts)
     if not parts:
         return None
-    from ._project import Project
     from ._collection import Collection
     from ._asset import Asset
-    project_stage = next(
-        (f for f in dedaverse.iterdir() if f.is_file() and f.suffix.lower() == '.usda'),
-        None,
-    )
-    if not project_stage:
+    proj = _project_from_root(dedaverse.parent)
+    if proj is None:
         return None
-    rootdir = dedaverse.parent
-    prim_name = project_stage.stem
-    proj = Project(rootdir.name, rootdir, prim_name=prim_name)
     prim_path = '/' + rel.with_suffix('').as_posix()
     if len(parts) == 1:
         name = Path(parts[0]).stem
@@ -380,8 +378,10 @@ def _element_from_content_path(content_file_path: Path) -> 'Entity | None':
     from ._element import Element
     current = proj
     stage = proj.stage if hasattr(proj, 'stage') else None
+    entity_path = ''
     for seg in segments:
-        prim_path = f'{current.prim_path}/{seg}'
+        entity_path += f'/{seg}'
+        prim_path = proj.stage_path_for(entity_path)
         kind = None
         if stage:
             prim = stage.GetPrimAtPath(prim_path)
@@ -399,12 +399,61 @@ def _project_from_root(rootdir: Path) -> 'Entity | None':
     dedaverse = rootdir / '.dedaverse'
     if not dedaverse.is_dir():
         return None
-    project_stage = next(
-        (f for f in dedaverse.iterdir() if f.is_file() and f.suffix.lower() == '.usda'),
-        None,
-    )
+    project_stage = _project_stage_file(dedaverse)
     if not project_stage:
         return None
     from ._project import Project
     prim_name = project_stage.stem
     return Project(rootdir.name, rootdir, prim_name=prim_name)
+
+
+def _configured_prim_name(dedaverse: Path) -> str | None:
+    """Return the prim_name in the project's project.cfg, or None if there is no usable config."""
+    config_path = dedaverse / 'project.cfg'
+    if not config_path.is_file():
+        return None
+    try:
+        config = ProjectConfig.load(config_path)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as err:
+        log.warning(f'Ignoring unreadable project config {config_path}: {err}')
+        return None
+    return config.prim_name if config else None
+
+
+def _project_stage_file(dedaverse: Path) -> Path | None:
+    """Return the project's own USDA file in a .dedaverse directory, or None.
+
+    The files of the project's direct children and user_settings.usda sit next to it. The project's file is the one
+    project.cfg names; without a usable config, the only one that references files beside it (collections reference
+    files in their own subdirectory), then the one named after the project directory.
+
+    Args:
+        dedaverse: The .dedaverse directory.
+
+    Returns:
+        Path to the project's file, or None when there is none or it cannot be told apart (logged).
+    """
+    files = {f.stem: f for f in sorted(dedaverse.iterdir())
+             if f.is_file() and f.suffix.lower() == '.usda' and f.name != 'user_settings.usda'}
+    configured = files.get(_configured_prim_name(dedaverse))
+    if configured or len(files) < 2:
+        return configured or next(iter(files.values()), None)
+    parents = [f for f in files.values() if _references_sibling(f)]
+    if len(parents) == 1:
+        return parents[0]
+    named = files.get(_sanitize_prim_name(dedaverse.parent.name))
+    if named is None:
+        log.warning(f'Cannot tell which file in {dedaverse} is the project: '
+                    f'{", ".join(f.name for f in files.values())}. Set prim_name in project.cfg.')
+    return named
+
+
+def _references_sibling(usda_path: Path) -> bool:
+    """Return True if the USDA file composes another file from its own directory."""
+    try:
+        layer = Sdf.Layer.FindOrOpen(str(usda_path))
+    except Tf.ErrorException as err:
+        log.debug(f'USD could not read {usda_path}: {err}')
+        return False
+    dependencies = layer.GetCompositionAssetDependencies() if layer else []
+    return any((usda_path.parent / dep).resolve().parent == usda_path.parent.resolve() for dep in dependencies if dep)

@@ -327,8 +327,10 @@ class Project(Collection):
     def get_collection_sort_order(self, prim_path: str) -> list[str] | None:
         """Return the user's sort order for a collection's children from the session layer (user_settings).
 
+        Orders saved by older versions, at the entity path instead of the prim's path on the stage, are still read.
+
         Args:
-            prim_path: USD prim path of the collection (e.g. /Sequences).
+            prim_path: The collection's prim_path (e.g. /Sequences).
 
         Returns:
             List of child names in order, or None if no sort_order is stored.
@@ -336,13 +338,12 @@ class Project(Collection):
         stage = self.stage
         if stage is None:
             return None
-        prim = stage.GetPrimAtPath(Sdf.Path(prim_path))
-        if not prim.IsValid():
-            return None
-        custom = prim.GetCustomData()
-        if not custom:
-            return None
-        order = custom.get('sort_order')
+        order = None
+        for path in (self.stage_path_for(prim_path), prim_path):
+            prim = stage.GetPrimAtPath(path)
+            order = prim.GetCustomDataByKey('sort_order') if prim.IsValid() else None
+            if order is not None:
+                break
         if order is None:
             return None
         try:
@@ -353,8 +354,11 @@ class Project(Collection):
     def set_collection_sort_order(self, prim_path: str, names: list[str]) -> None:
         """Store the sort order for a collection's children in the session layer (user_settings).
 
+        It is stored on the collection's prim on the stage; an order an older version saved at the entity path is
+        removed.
+
         Args:
-            prim_path: USD prim path of the collection (e.g. /Sequences).
+            prim_path: The collection's prim_path (e.g. /Sequences).
             names: List of child names in the desired order.
         """
         stage = self.stage
@@ -363,11 +367,15 @@ class Project(Collection):
         session = stage.GetSessionLayer()
         if session is None:
             return
-        path = Sdf.Path(prim_path)
+        path = Sdf.Path(self.stage_path_for(prim_path))
         stage.SetEditTarget(Usd.EditTarget(session))
         prim = stage.OverridePrim(path)
         if prim.IsValid():
             prim.SetCustomDataByKey('sort_order', Vt.StringArray(names))
+            old_spec = session.GetPrimAtPath(prim_path) if path != Sdf.Path(prim_path) else None
+            if old_spec and 'sort_order' in old_spec.customData:
+                del old_spec.customData['sort_order']
+                session.ScheduleRemoveIfInert(old_spec)
         self.save_session_layer()
 
     @classmethod
