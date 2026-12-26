@@ -216,6 +216,15 @@ class TestFromPath:
         assert chain[3] is project
         assert chain[0].prim_path == ogre.prim_path
 
+    def test_project_metadata_file_resolves_to_the_project(self, tree):
+        project, _, _ = tree
+        assert Entity.from_path(str(project.metadata_path)) is project
+
+    def test_user_settings_file_is_none(self, tree):
+        project, _, _ = tree
+        assert project.stage and project.user_settings_path.is_file()
+        assert Entity.from_path(str(project.user_settings_path)) is None
+
     def test_usda_outside_any_project_is_none(self, tmp_path):
         stray = tmp_path / 'stray.usda'
         stray.write_text('#usda 1.0\n')

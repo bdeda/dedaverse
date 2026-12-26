@@ -261,8 +261,9 @@ class Entity:
         """Return the proper entity type (Project, Collection, or Asset) from a file path.
 
         Accepts a project root directory (containing .dedaverse) or a path to a
-        USDA metadata file under .dedaverse. Returns None if the path is invalid
-        or not under a Dedaverse project.
+        USDA metadata file under .dedaverse. Returns None if the path is invalid,
+        not under a Dedaverse project, or the project's user_settings.usda, which
+        belongs to no entity.
 
         Args:
             path: File path string: project root dir, or .dedaverse/*.usda path.
@@ -316,8 +317,10 @@ def _entity_from_metadata_path(meta_path: Path) -> 'Entity | None':
     from ._collection import Collection
     from ._asset import Asset
     proj = _project_from_root(dedaverse.parent)
-    if proj is None:
+    if proj is None or meta_path == proj.user_settings_path.resolve():
         return None
+    if meta_path == proj.metadata_path.resolve():
+        return proj
     prim_path = '/' + rel.with_suffix('').as_posix()
     if len(parts) == 1:
         name = Path(parts[0]).stem
@@ -371,7 +374,7 @@ def _element_from_content_path(content_file_path: Path) -> 'Entity | None':
     except ValueError:
         return None
     segments = list(rel.parts)
-    if not segments:
+    if not segments or segments[0] == '.dedaverse':
         return None
     from ._asset import Asset
     from ._collection import Collection
