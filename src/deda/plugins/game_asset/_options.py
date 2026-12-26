@@ -59,6 +59,7 @@ class OptimizeOptions:  # pylint: disable=too-many-instance-attributes
         export_glb: Write ``<name>.glb`` with embedded textures (Godot, web, Unreal).
         keep_blend: Also save the working ``.blend`` (high and low poly) for inspection.
         name: Base name for the outputs (defaults to the source file's stem).
+        validate_source: Check USD sources with ``deda.core.validate`` before running Blender (warn only).
     """
 
     target_tris: int = 12000
@@ -75,6 +76,7 @@ class OptimizeOptions:  # pylint: disable=too-many-instance-attributes
     export_glb: bool = True
     keep_blend: bool = False
     name: str = ''
+    validate_source: bool = True
 
     @classmethod
     def from_dict(cls, data: dict) -> 'OptimizeOptions':
@@ -143,6 +145,7 @@ class OptimizeResult:  # pylint: disable=too-many-instance-attributes
         stats: Measurements: triangle/vertex counts before and after, UV metrics, surface error.
         timings: Seconds spent per pipeline step.
         warnings: Non-fatal problems worth showing the user.
+        validation: ``deda.core.validate`` report on the USD source (empty when not checked).
     """
 
     source: str
@@ -154,6 +157,7 @@ class OptimizeResult:  # pylint: disable=too-many-instance-attributes
     stats: dict = field(default_factory=dict)
     timings: dict[str, float] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    validation: dict = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict) -> 'OptimizeResult':

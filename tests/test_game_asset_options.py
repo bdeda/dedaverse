@@ -71,3 +71,8 @@ class TestOptimizeResult:
 
     def test_summary_without_stats(self):
         assert OptimizeResult(source='a', output_dir='b').summary().startswith('? -> ? tris')
+
+    def test_round_trip_validate_source(self):
+        options = OptimizeOptions(validate_source=False)
+        assert OptimizeOptions().validate_source is True
+        assert OptimizeOptions.from_dict(options.to_dict()).validate_source is False
