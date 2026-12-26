@@ -37,16 +37,24 @@ class FakeApp:
         return 5
 
 
+EVENTS = []  # start-up steps, in order
+
+
 class FakeWindow:
     instances = []
 
     def __init__(self):
         self.shown = False
         self.opened = []
+        EVENTS.append('window')
         FakeWindow.instances.append(self)
 
     def show(self):
         self.shown = True
+        EVENTS.append('show')
+
+    def attach_plugins(self):
+        EVENTS.append('attach')
 
     def _open_path(self, path):
         self.opened.append(path)
@@ -66,11 +74,13 @@ class FakeSplash:
 @pytest.fixture
 def patched(monkeypatch):
     FakeWindow.instances = []
+    EVENTS.clear()
     app = FakeApp()
     monkeypatch.setattr(viewer_main, 'Application', lambda: app)
     monkeypatch.setattr(viewer_main._window, 'MainWindow', FakeWindow)
     monkeypatch.setattr(viewer_main.QtWidgets, 'QSplashScreen', FakeSplash)
     monkeypatch.setattr(viewer_main.deda.log, 'initialize', lambda loglevel: None)
+    monkeypatch.setattr(viewer_main.deda.core, 'initialize', lambda: EVENTS.append('initialize'))
     scheduled = []
     monkeypatch.setattr(viewer_main.QtCore.QTimer, 'singleShot', staticmethod(lambda ms, fn: scheduled.append(fn)))
     return app, scheduled
@@ -107,3 +117,19 @@ def test_a_missing_icon_is_not_an_error(patched, monkeypatch):
     app, _ = patched
     monkeypatch.setattr(viewer_main.Path, 'is_file', lambda self: False)
     assert CliRunner().invoke(viewer_main.viewer, [], standalone_mode=False).return_value == 5 and app.icon is None
+
+
+def test_plugins_are_imported_before_the_window_and_attached_after_it_is_shown(patched):
+    assert CliRunner().invoke(viewer_main.viewer, [], standalone_mode=False).return_value == 5
+    assert EVENTS == ['initialize', 'window', 'show', 'attach']
+
+
+@pytest.mark.parametrize('error', [RuntimeError('bad plugin folder'), SystemExit(3)])
+def test_failing_to_import_plugins_does_not_stop_the_viewer(patched, monkeypatch, caplog, error):
+    def initialize():
+        raise error
+
+    monkeypatch.setattr(viewer_main.deda.core, 'initialize', initialize)
+    with caplog.at_level('ERROR', logger='deda.core.viewer'):
+        assert CliRunner().invoke(viewer_main.viewer, [], standalone_mode=False).return_value == 5
+    assert EVENTS == ['window', 'show', 'attach'] and 'Failed to import plugins' in caplog.text

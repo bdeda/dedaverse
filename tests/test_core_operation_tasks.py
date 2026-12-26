@@ -21,6 +21,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
+from deda.core.operation import Task, TaskStatus, discover_tasks, set_task_status
+
 
 class TestTask(unittest.TestCase):
     """Test cases for Task dataclass."""
@@ -283,6 +287,38 @@ class TestDiscoverTasks(unittest.TestCase):
             (tmp_path / 'readme.md').write_text('top-level file', encoding='utf-8')
             tasks = discover_tasks(tmp_path)
             self.assertEqual([t.id for t in tasks], ['task1'])
+
+
+class TestSetTaskStatus:
+    @pytest.mark.parametrize('before, after', [
+        ('---\ntitle: A\nstatus: open\nx: 1\n---\nstatus: body\n', '---\ntitle: A\nstatus: Blocked\nx: 1\n---\nstatus: body\n'),
+        ('---\ntitle: A\n---\nbody\n', '---\ntitle: A\nstatus: Blocked\n---\nbody\n'),
+        ('# A\nbody', '---\nstatus: Blocked\n---\n# A\nbody'),
+        ('---\r\nstatus: Open\r\n---\r\nb\r\n', '---\r\nstatus: Blocked\r\n---\r\nb\r\n'),
+        ('---\nnot closed', '---\nstatus: Blocked\n---\n---\nnot closed'),
+        ('---\nstatus: Closed\nstatus: Open\n---\n', '---\nstatus: Blocked\nstatus: Blocked\n---\n'),
+    ])
+    def test_changes_only_the_status(self, tmp_path, before, after):
+        path = tmp_path / 'task1' / 'task.md'
+        path.parent.mkdir()
+        path.write_bytes(before.encode())
+        task = discover_tasks(tmp_path)[0]
+        assert set_task_status(task, TaskStatus.BLOCKED, expected=TaskStatus.OPEN)
+        assert path.read_bytes() == after.encode() and task.status is TaskStatus.BLOCKED
+        assert discover_tasks(tmp_path)[0].status is TaskStatus.BLOCKED
+
+    def test_leaves_a_task_in_another_state(self, tmp_path):
+        path = tmp_path / 'task1' / 'task.md'
+        path.parent.mkdir()
+        path.write_text('---\nstatus: Closed\n---\n')
+        task = discover_tasks(tmp_path)[0]
+        assert not set_task_status(task, TaskStatus.IN_PROGRESS, expected=TaskStatus.OPEN)
+        assert path.read_text() == '---\nstatus: Closed\n---\n' and task.status is TaskStatus.CLOSED
+
+    def test_a_task_without_a_file_changes_in_memory(self):
+        task = Task(id='t', title='t', body='')
+        assert set_task_status(task, TaskStatus.BLOCKED) and task.status is TaskStatus.BLOCKED
+        assert not set_task_status(task, TaskStatus.CLOSED, expected=TaskStatus.OPEN)
 
 
 if __name__ == '__main__':

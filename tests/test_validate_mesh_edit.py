@@ -187,6 +187,34 @@ class TestCopilotReview:
             remove_unused_points(mesh)
         assert _get(mesh, 'points').tolist() == before
 
+    @pytest.mark.parametrize('element_type, indices', [('point', [7]), ('edge', [6, 7])])
+    def test_point_edits_refuse_point_indexed_subsets(self, element_type, indices):
+        _, mesh = strip_stage()
+        _point_indexed_subset(mesh, element_type).Set(indices)
+        mesh.GetPointsAttr().Set([Gf.Vec3f(9, 9, 9)] + list(mesh.GetPointsAttr().Get()))
+        mesh.GetFaceVertexIndicesAttr().Set([i + 1 for i in mesh.GetFaceVertexIndicesAttr().Get()])
+        before = _get(mesh, 'points').tolist(), _get(mesh, 'faceVertexIndices').tolist()
+        with pytest.raises(EditRefusedError, match='subset'):
+            remove_unused_points(mesh)
+        with pytest.raises(EditRefusedError, match='subset'):
+            weld_points(mesh, np.array([0, 1, 2, 3, 4, 1, 2, 7, 8]))
+        assert (_get(mesh, 'points').tolist(), _get(mesh, 'faceVertexIndices').tolist()) == before
+
+    def test_point_edits_refuse_animated_point_subset(self):
+        _, mesh = strip_stage()
+        indices = _point_indexed_subset(mesh, 'point')
+        indices.Clear()
+        indices.Set([7], 1.0)
+        mesh.GetPointsAttr().Set(list(mesh.GetPointsAttr().Get()) + [Gf.Vec3f(9, 9, 9)])
+        with pytest.raises(EditRefusedError, match='subset'):
+            remove_unused_points(mesh)
+
+    def test_point_edits_allow_empty_point_subset(self):
+        _, mesh = strip_stage()
+        _point_indexed_subset(mesh, 'point').Set([])
+        mesh.GetPointsAttr().Set(list(mesh.GetPointsAttr().Get()) + [Gf.Vec3f(9, 9, 9)])
+        assert remove_unused_points(mesh) == 1
+
     def test_weld_refuses_animated_values_of_indexed_vertex_primvar(self):
         _, mesh = strip_stage()
         col = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar('col', Sdf.ValueTypeNames.Color3fArray, 'vertex')
@@ -215,3 +243,8 @@ class TestCopilotReview:
         with pytest.raises(TimeSampledError, match='primvars:faceId'):
             weld_points(mesh, representative)
         assert _get(mesh, 'faceVertexIndices').tolist() == before
+
+
+def _point_indexed_subset(mesh, element_type):
+    """Add an empty subset of ``element_type`` to ``mesh`` and return its indices attribute."""
+    return UsdGeom.Subset.CreateGeomSubset(mesh, 'sel', element_type, []).GetIndicesAttr()
