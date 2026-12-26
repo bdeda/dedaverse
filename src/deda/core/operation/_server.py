@@ -25,7 +25,11 @@ The tick loop runs in a daemon thread. Each tick:
 1. Calls :func:`~deda.core.operation._tasks.discover_tasks`.
 2. Filters via :func:`~deda.core.operation._tasks.is_ready_to_run`.
 3. Composes a prompt with :func:`~deda.core.operation._prompts.compose_prompt`.
-4. Dispatches it through :class:`~deda.core.operation._runner.CopilotRunner`.
+4. Claims the task by setting it ``In-Progress``, so no other tick runs it.
+5. Dispatches it through :class:`~deda.core.operation._runner.CopilotRunner`
+   and sets it ``Ready-for-Review``, or ``Blocked`` if the run failed.
+
+Only one tick runs at a time. A tick asked for during another does nothing.
 
 Exceptions in any of these steps are logged but do not stop the loop —
 the next tick proceeds as usual.
@@ -41,8 +45,8 @@ from typing import Callable
 
 from . import _config
 from ._prompts import compose_prompt
-from ._runner import CopilotRunner
-from ._tasks import Task, discover_tasks, is_ready_to_run
+from ._runner import CopilotRunner, RunnerResult
+from ._tasks import Task, TaskStatus, discover_tasks, is_ready_to_run, set_task_status
 
 __all__ = ['OperationServer', 'start_server']
 
@@ -88,6 +92,7 @@ class OperationServer:
         self._http_thread: threading.Thread | None = None
         self._status = _Status(interval_sec=self._interval_sec)
         self._lock = threading.Lock()
+        self._tick_lock = threading.Lock()
 
     @property
     def status(self) -> _Status:
@@ -95,7 +100,40 @@ class OperationServer:
             return _Status(**asdict(self._status))
 
     def tick_once(self) -> int:
-        """Run one pass of the loop. Returns the number of tasks dispatched."""
+        """Run one pass of the loop, unless one is already running.
+
+        Returns:
+            The number of tasks dispatched.
+        """
+        if not self._tick_lock.acquire(blocking=False):
+            log.info('operation: a tick is already running')
+            return 0
+        try:
+            return self._tick()
+        finally:
+            self._tick_lock.release()
+
+    def _dispatch(self, task: Task) -> RunnerResult | None:
+        """Claim a task, run it and record how it went. Returns ``None`` if it was no longer open to claim."""
+        prompt = compose_prompt(task)
+        if not set_task_status(task, TaskStatus.IN_PROGRESS, expected=task.status):
+            log.info('operation: task %s changed before it could run', task.id)
+            return None
+        log.info('operation: dispatching task %s (%s)', task.id, task.title)
+        after = TaskStatus.BLOCKED
+        try:
+            result = self._runner.run(prompt)
+            if result.ok:
+                after = TaskStatus.READY_FOR_REVIEW
+            return result
+        except OSError:
+            # Copilot could not be started, so nothing was done and the task can be tried again.
+            after = TaskStatus.OPEN
+            raise
+        finally:
+            set_task_status(task, after, expected=TaskStatus.IN_PROGRESS)
+
+    def _tick(self) -> int:
         dispatched = 0
         try:
             tasks = self._discover()
@@ -109,9 +147,9 @@ class OperationServer:
             try:
                 if not self._ready(task):
                     continue
-                prompt = compose_prompt(task)
-                log.info('operation: dispatching task %s (%s)', task.id, task.title)
-                result = self._runner.run(prompt)
+                result = self._dispatch(task)
+                if result is None:
+                    continue
                 if not result.ok:
                     log.warning(
                         'operation: task %s copilot returncode=%d stderr=%s',

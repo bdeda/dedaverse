@@ -20,7 +20,7 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from ._api_client import OllamaApiClient
 
@@ -125,26 +125,6 @@ MODEL_CATEGORIES = {
                 'size': '~1.6GB'
             },
         }
-    },
-    'image_gen': {
-        'recommended': [],
-        'keywords': ['image-gen'],
-        'description': 'Image generation models (Note: Flux models require OllamaDiffuser, not standard Ollama)',
-        'models': {
-            # Note: Flux and other image generation models are NOT available in standard Ollama
-            # They require OllamaDiffuser (https://ollamadiffuser.com/) which is a separate tool
-            # Standard Ollama focuses on language models, not image generation
-            # If you need image generation, consider using OllamaDiffuser or other specialized tools
-        }
-    },
-    '3d': {
-        'recommended': [],
-        'keywords': ['shap', 'point', '3d', 'mesh'],
-        'description': '3D model generation (limited availability)',
-        'models': {
-            # Note: 3D generation from images is not widely available in Ollama yet
-            # These are placeholders for future models
-        }
     }
 }
 
@@ -190,9 +170,6 @@ class OllamaToolWindow(QtWidgets.QMainWindow):
         self._tabs = QtWidgets.QTabWidget()
         self._tabs.addTab(self._create_text_tab(), 'Text Processing')
         self._tabs.addTab(self._create_image_processing_tab(), 'Image Processing')
-        # Image Generation and 3D from Image tabs hidden - will be used elsewhere in the future
-        # self._tabs.addTab(self._create_image_generation_tab(), 'Image Generation')
-        # self._tabs.addTab(self._create_3d_generation_tab(), '3D from Image')
         self._tabs.addTab(self._create_settings_tab(), 'Settings')
         
         layout.addWidget(self._tabs)
@@ -318,10 +295,6 @@ class OllamaToolWindow(QtWidgets.QMainWindow):
             self._current_category = 'text'
         elif 'image processing' in tab_name or 'vision' in tab_name:
             self._current_category = 'vision'
-        elif 'image generation' in tab_name or 'image gen' in tab_name:
-            self._current_category = 'image_gen'
-        elif '3d' in tab_name:
-            self._current_category = '3d'
         else:
             self._current_category = 'text'
         
@@ -394,17 +367,11 @@ class OllamaToolWindow(QtWidgets.QMainWindow):
         # Update each combo box based on its category
         text_combo = self.findChild(QtWidgets.QComboBox, 'model_text')
         vision_combo = self.findChild(QtWidgets.QComboBox, 'model_vision')
-        image_gen_combo = self.findChild(QtWidgets.QComboBox, 'model_image_gen')
-        model_3d_combo = self.findChild(QtWidgets.QComboBox, 'model_3d')
         
         if text_combo:
             self._update_combo_with_filter(text_combo, 'text')
         if vision_combo:
             self._update_combo_with_filter(vision_combo, 'vision')
-        if image_gen_combo:
-            self._update_combo_with_filter(image_gen_combo, 'image_gen')
-        if model_3d_combo:
-            self._update_combo_with_filter(model_3d_combo, '3d')
 
     def _update_combo_with_filter(self, combo: QtWidgets.QComboBox, category: str):
         """Update a combo box with filtered models for a category."""
@@ -667,265 +634,6 @@ class OllamaToolWindow(QtWidgets.QMainWindow):
         
         process_btn.clicked.connect(process_image)
         layout.addWidget(process_btn)
-        
-        return widget
-
-    def _create_image_generation_tab(self) -> QtWidgets.QWidget:
-        """Create the image generation tab."""
-        widget = QtWidgets.QWidget()
-        layout = QtWidgets.QVBoxLayout(widget)
-        
-        # Model selection
-        model_layout = QtWidgets.QHBoxLayout()
-        model_layout.addWidget(QtWidgets.QLabel('Image Model:'))
-        model_combo = QtWidgets.QComboBox()
-        model_combo.setObjectName('model_image_gen')
-        model_combo.setEditable(True)
-        model_combo.setToolTip('Recommended: flux, flux-schnell, flux-dev (fast image generation)')
-        model_combo.setMinimumWidth(200)
-        model_combo.setSizePolicy(QtWidgets.QSizePolicy.Policy.MinimumExpanding, QtWidgets.QSizePolicy.Policy.Fixed)
-        model_layout.addWidget(model_combo)
-        
-        # Add info label
-        info_label = QtWidgets.QLabel('(Image generation models)')
-        info_label.setStyleSheet('color: gray; font-size: 10px;')
-        model_layout.addWidget(info_label)
-        
-        # Download models button
-        download_btn = QtWidgets.QPushButton('📥 Download Models...')
-        download_btn.setToolTip('Browse and download image generation models')
-        download_btn.clicked.connect(lambda: self._show_model_browser('image_gen'))
-        model_layout.addWidget(download_btn)
-        model_layout.addStretch()
-        layout.addLayout(model_layout)
-        
-        # Add recommendation note
-        note_label = QtWidgets.QLabel(
-            '💡 Tip: flux-schnell is fastest, flux-dev offers more control. '
-            'Click "Download Models" to browse available models.'
-        )
-        note_label.setWordWrap(True)
-        note_label.setStyleSheet('color: rgb(150, 150, 150); font-size: 10px; padding: 5px;')
-        layout.addWidget(note_label)
-        
-        # Prompt
-        prompt_layout = QtWidgets.QVBoxLayout()
-        prompt_layout.addWidget(QtWidgets.QLabel('Prompt:'))
-        prompt_text = QtWidgets.QTextEdit()
-        prompt_text.setPlaceholderText('Describe the image you want to generate...')
-        prompt_text.setMaximumHeight(100)
-        prompt_layout.addWidget(prompt_text)
-        layout.addLayout(prompt_layout)
-        
-        # Output path
-        output_layout = QtWidgets.QHBoxLayout()
-        output_path_edit = QtWidgets.QLineEdit()
-        output_path_edit.setPlaceholderText('Output path (optional)...')
-        browse_btn = QtWidgets.QPushButton('Browse...')
-        
-        def browse_output():
-            path, _ = QtWidgets.QFileDialog.getSaveFileName(
-                self,
-                'Save Generated Image',
-                '',
-                'Image Files (*.png *.jpg *.jpeg)'
-            )
-            if path:
-                output_path_edit.setText(path)
-        
-        browse_btn.clicked.connect(browse_output)
-        output_layout.addWidget(QtWidgets.QLabel('Save to:'))
-        output_layout.addWidget(output_path_edit)
-        output_layout.addWidget(browse_btn)
-        layout.addLayout(output_layout)
-        
-        # Generate button
-        generate_btn = QtWidgets.QPushButton('Generate Image')
-        
-        # Preview area
-        preview_label = QtWidgets.QLabel('Generated image will appear here...')
-        preview_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        preview_label.setMinimumHeight(300)
-        preview_label.setStyleSheet('border: 1px solid gray; background-color: rgb(40, 40, 40);')
-        layout.addWidget(preview_label)
-        
-        def generate_image():
-            model = model_combo.currentText()
-            prompt = prompt_text.toPlainText()
-            output_path = output_path_edit.text() or None
-            
-            if not model or not prompt:
-                QtWidgets.QMessageBox.warning(self, 'Missing Information', 'Please select a model and enter a prompt.')
-                return
-            
-            generate_btn.setEnabled(False)
-            preview_label.setText('Generating image...')
-            
-            try:
-                image_data = self._api_client.generate_image(
-                    model=model,
-                    prompt=prompt,
-                    output_path=output_path
-                )
-                
-                # Display image
-                pixmap = QtGui.QPixmap()
-                pixmap.loadFromData(image_data)
-                if not pixmap.isNull():
-                    scaled = pixmap.scaled(
-                        preview_label.size(),
-                        QtCore.Qt.AspectRatioMode.KeepAspectRatio,
-                        QtCore.Qt.TransformationMode.SmoothTransformation
-                    )
-                    preview_label.setPixmap(scaled)
-                    preview_label.setText('')
-                else:
-                    preview_label.setText('Failed to load generated image')
-            except Exception as e:
-                preview_label.setText(f'Error: {str(e)}')
-            finally:
-                generate_btn.setEnabled(True)
-        
-        generate_btn.clicked.connect(generate_image)
-        layout.addWidget(generate_btn)
-        
-        return widget
-
-    def _create_3d_generation_tab(self) -> QtWidgets.QWidget:
-        """Create the 3D generation from image tab."""
-        widget = QtWidgets.QWidget()
-        layout = QtWidgets.QVBoxLayout(widget)
-        
-        # Model selection
-        model_layout = QtWidgets.QHBoxLayout()
-        model_layout.addWidget(QtWidgets.QLabel('3D Model:'))
-        model_combo = QtWidgets.QComboBox()
-        model_combo.setObjectName('model_3d')
-        model_combo.setEditable(True)
-        model_combo.setToolTip('3D generation models (limited availability in Ollama)')
-        model_combo.setMinimumWidth(200)
-        model_combo.setSizePolicy(QtWidgets.QSizePolicy.Policy.MinimumExpanding, QtWidgets.QSizePolicy.Policy.Fixed)
-        model_layout.addWidget(model_combo)
-        
-        # Add info label
-        info_label = QtWidgets.QLabel('(3D models)')
-        info_label.setStyleSheet('color: gray; font-size: 10px;')
-        model_layout.addWidget(info_label)
-        
-        # Download models button
-        download_btn = QtWidgets.QPushButton('📥 Download Models...')
-        download_btn.setToolTip('Browse and download 3D models')
-        download_btn.clicked.connect(lambda: self._show_model_browser('3d'))
-        model_layout.addWidget(download_btn)
-        model_layout.addStretch()
-        layout.addLayout(model_layout)
-        
-        # Add note about 3D model availability
-        note_label = QtWidgets.QLabel(
-            '⚠️ Note: 3D model generation from images is experimental. '
-            'You may need to use specialized models or external tools. '
-            'Some vision models (llava) can describe 3D structure from images.'
-        )
-        note_label.setWordWrap(True)
-        note_label.setStyleSheet('color: rgb(200, 150, 100); font-size: 10px; padding: 5px;')
-        layout.addWidget(note_label)
-        
-        # Image selection
-        image_layout = QtWidgets.QHBoxLayout()
-        image_path_edit = QtWidgets.QLineEdit()
-        image_path_edit.setPlaceholderText('Select an input image...')
-        browse_btn = QtWidgets.QPushButton('Browse...')
-        
-        def browse_image():
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(
-                self,
-                'Select Input Image',
-                '',
-                'Image Files (*.png *.jpg *.jpeg *.gif *.bmp)'
-            )
-            if path:
-                image_path_edit.setText(path)
-        
-        browse_btn.clicked.connect(browse_image)
-        image_layout.addWidget(QtWidgets.QLabel('Input Image:'))
-        image_layout.addWidget(image_path_edit)
-        image_layout.addWidget(browse_btn)
-        layout.addLayout(image_layout)
-        
-        # Optional prompt
-        prompt_layout = QtWidgets.QVBoxLayout()
-        prompt_layout.addWidget(QtWidgets.QLabel('Optional Prompt:'))
-        prompt_text = QtWidgets.QTextEdit()
-        prompt_text.setPlaceholderText('Additional instructions for 3D generation...')
-        prompt_text.setMaximumHeight(80)
-        prompt_layout.addWidget(prompt_text)
-        layout.addLayout(prompt_layout)
-        
-        # Output path
-        output_layout = QtWidgets.QHBoxLayout()
-        output_path_edit = QtWidgets.QLineEdit()
-        output_path_edit.setPlaceholderText('Output path for 3D model...')
-        browse_output_btn = QtWidgets.QPushButton('Browse...')
-        
-        def browse_output():
-            path, _ = QtWidgets.QFileDialog.getSaveFileName(
-                self,
-                'Save 3D Model',
-                '',
-                '3D Model Files (*.obj *.glb *.gltf *.ply)'
-            )
-            if path:
-                output_path_edit.setText(path)
-        
-        browse_output_btn.clicked.connect(browse_output)
-        output_layout.addWidget(QtWidgets.QLabel('Save to:'))
-        output_layout.addWidget(output_path_edit)
-        output_layout.addWidget(browse_output_btn)
-        layout.addLayout(output_layout)
-        
-        # Generate button
-        generate_btn = QtWidgets.QPushButton('Generate 3D Model')
-        
-        # Status display
-        status_text = QtWidgets.QTextEdit()
-        status_text.setReadOnly(True)
-        status_text.setPlaceholderText('Status and results will appear here...')
-        layout.addWidget(status_text)
-        
-        def generate_3d():
-            model = model_combo.currentText()
-            image_path = image_path_edit.text()
-            prompt = prompt_text.toPlainText() or None
-            output_path = output_path_edit.text() or None
-            
-            if not model or not image_path:
-                QtWidgets.QMessageBox.warning(self, 'Missing Information', 'Please select a model and input image.')
-                return
-            
-            if not output_path:
-                QtWidgets.QMessageBox.warning(self, 'Missing Output', 'Please specify an output path for the 3D model.')
-                return
-            
-            generate_btn.setEnabled(False)
-            status_text.clear()
-            status_text.append('Generating 3D model from image...')
-            
-            try:
-                model_data = self._api_client.generate_3d_from_image(
-                    model=model,
-                    image_path=image_path,
-                    prompt=prompt,
-                    output_path=output_path
-                )
-                status_text.append(f'Success! Generated 3D model saved to: {output_path}')
-                status_text.append(f'Model size: {len(model_data)} bytes')
-            except Exception as e:
-                status_text.append(f'Error: {str(e)}')
-            finally:
-                generate_btn.setEnabled(True)
-        
-        generate_btn.clicked.connect(generate_3d)
-        layout.addWidget(generate_btn)
         
         return widget
 

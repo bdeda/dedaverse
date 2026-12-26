@@ -72,6 +72,83 @@ def key(kind, code, modifiers=QtCore.Qt.NoModifier):
     return QtGui.QKeyEvent(kind, code, modifiers)
 
 
+class FakeGL:
+    """The OpenGL calls that saving and restoring state makes, on a dictionary instead of a context."""
+
+    GL_ACTIVE_TEXTURE, GL_BLEND, GL_CURRENT_PROGRAM, GL_DEPTH_TEST = 'unit', 'blend', 'program', 'depth_test'
+    GL_ARRAY_BUFFER, GL_ARRAY_BUFFER_BINDING, GL_VERTEX_ARRAY_BINDING = 'buffer', 'buffer', 'vertex_array'
+    GL_BLEND_SRC_RGB, GL_BLEND_DST_RGB, GL_BLEND_SRC_ALPHA, GL_BLEND_DST_ALPHA = 'src', 'dst', 'src_a', 'dst_a'
+    GL_DEPTH_WRITEMASK, GL_DRAW_FRAMEBUFFER, GL_DRAW_FRAMEBUFFER_BINDING = 'depth_mask', 'draw', 'draw'
+    GL_NO_ERROR, GL_READ_FRAMEBUFFER, GL_READ_FRAMEBUFFER_BINDING, GL_VIEWPORT = 0, 'read', 'read', 'viewport'
+    GL_TEXTURE0 = 1000
+    GL_TEXTURE_2D, GL_TEXTURE_3D = '2d', '3d'
+    GL_TEXTURE_BINDING_2D, GL_TEXTURE_BINDING_3D = '2d', '3d'
+
+    def __init__(self):
+        self.state = {'unit': 1002, 'blend': True, 'program': 7, 'depth_test': False, 'depth_mask': True,
+                      'draw': 3, 'read': 4, 'viewport': [10, 20, 300, 200], 'buffer': 11, 'vertex_array': 12,
+                      'src': 13, 'dst': 14, 'src_a': 15, 'dst_a': 16}
+        self.textures = {(1000 + unit, target): unit * 10 + index
+                         for unit in range(8) for index, target in enumerate(('2d', '3d'))}
+        self.errors = []
+
+    def glActiveTexture(self, unit):
+        self.state['unit'] = unit
+
+    def glBindBuffer(self, target, buffer):
+        self.state[target] = buffer
+
+    def glBindFramebuffer(self, target, framebuffer):
+        self.state[target] = framebuffer
+
+    def glBindTexture(self, target, texture):
+        self.textures[self.state['unit'], target] = texture
+
+    def glBindVertexArray(self, vertex_array):
+        self.state['vertex_array'] = vertex_array
+
+    def glBlendFuncSeparate(self, *factors):
+        self.state.update(zip(('src', 'dst', 'src_a', 'dst_a'), factors, strict=True))
+
+    def glDepthMask(self, enabled):
+        self.state['depth_mask'] = enabled
+
+    def glDisable(self, capability):
+        self.state[capability] = False
+
+    def glEnable(self, capability):
+        self.state[capability] = True
+
+    def glGetBooleanv(self, name):
+        return self.state[name]
+
+    def glGetError(self):
+        return self.errors.pop() if self.errors else 0
+
+    def glGetIntegerv(self, name):
+        return self.textures[self.state['unit'], name] if name in ('2d', '3d') else self.state[name]
+
+    def glIsEnabled(self, capability):
+        return self.state[capability]
+
+    def glUseProgram(self, program):
+        assert not self.errors, 'PyOpenGL raises here when an earlier error was not cleared'
+        self.state['program'] = program
+
+    def glViewport(self, *viewport):
+        self.state['viewport'] = list(viewport)
+
+    def snapshot(self):
+        return dict(self.state), dict(self.textures)
+
+    def wreck(self):
+        """Change everything, as a careless renderer would."""
+        self.state.update(unit=1005, blend=False, program=99, depth_test=True, depth_mask=False, draw=98, read=97,
+                          viewport=[0, 0, 1, 1], buffer=95, vertex_array=94, src=93, dst=92, src_a=91, dst_a=90)
+        self.textures = dict.fromkeys(self.textures, 96)
+        self.errors = [1280, 1281]
+
+
 class TestHelpers:
     def test_to_matrix4d(self):
         identity = Gf.Matrix4d(1)
@@ -195,6 +272,125 @@ class TestOverlays:
         assert '&lt;b&gt;' in panel._path_label.text() and 'other @ /a' in panel._specs_text.toPlainText()
         panel.set_prim_info('/x', [])
         assert panel._specs_text.toPlainText() == '(none)'
+
+
+class TestPluginPointer:
+    @pytest.fixture
+    def base(self, monkeypatch):
+        """The mouse events that reach usdview."""
+        reached = []
+        for name in ('mousePressEvent', 'mouseMoveEvent', 'mouseReleaseEvent'):
+            monkeypatch.setattr(uv.StageView, name, lambda self, e, name=name: reached.append(name))
+        return reached
+
+    @pytest.fixture
+    def handler(self, view):
+        """A handler on the view that claims presses; ``handler.events`` is what it saw."""
+        def handle(event):
+            handle.events.append(event)
+            return handle.claim
+
+        handle.events, handle.claim = [], True
+        view.hooks.add_pointer_handler(handle)
+        return handle
+
+    @staticmethod
+    def drag(view, button=QtCore.Qt.LeftButton, modifiers=QtCore.Qt.NoModifier):
+        view.mousePressEvent(mouse(QtCore.QEvent.MouseButtonPress, 10.5, 20, button, modifiers))
+        view.mouseMoveEvent(QtGui.QMouseEvent(
+            QtCore.QEvent.MouseMove, QtCore.QPointF(30, 40), QtCore.QPointF(30, 40), QtCore.Qt.NoButton, button,
+            modifiers))
+        view.mouseReleaseEvent(mouse(QtCore.QEvent.MouseButtonRelease, 50, 60, button, modifiers))
+
+    def test_claimed_press_does_not_reach_usdview(self, view, handler, base):
+        self.drag(view)
+        assert base == []
+        assert [(e.kind, e.x, e.y, e.button) for e in handler.events] == [
+            ('press', 10.5, 20, 'left'), ('move', 30, 40, 'left'), ('release', 50, 60, 'left')]
+
+    @staticmethod
+    def hover(view, modifiers=QtCore.Qt.NoModifier):
+        view.mouseMoveEvent(QtGui.QMouseEvent(
+            QtCore.QEvent.MouseMove, QtCore.QPointF(1, 2), QtCore.QPointF(1, 2), QtCore.Qt.NoButton,
+            QtCore.Qt.NoButton, modifiers))
+
+    def test_unclaimed_events_reach_usdview_too(self, view, handler, base):
+        handler.claim = False
+        self.drag(view)
+        assert base == ['mousePressEvent', 'mouseMoveEvent', 'mouseReleaseEvent']
+        assert [e.kind for e in handler.events] == ['press', 'move', 'release']
+
+    @pytest.mark.parametrize('modifier', [QtCore.Qt.AltModifier, QtCore.Qt.MetaModifier])
+    def test_camera_drags_are_not_offered(self, view, handler, base, modifier):
+        self.drag(view, modifiers=modifier)
+        assert handler.events == []
+        assert base == ['mousePressEvent', 'mouseMoveEvent', 'mouseReleaseEvent']
+
+    def test_annotation_mode_wins_over_pointer_handlers(self, view, handler, base):
+        view._annotation_mode_enabled = True
+        self.drag(view)
+        assert handler.events == [] and base == []
+        assert len(view.annotation_overlay.strokes) == 1
+
+    def test_annotation_mode_offers_no_presses_or_hover(self, view, handler, base):
+        view._annotation_mode_enabled = True
+        self.drag(view, QtCore.Qt.RightButton)
+        self.hover(view)
+        assert handler.events == []
+        assert base == ['mousePressEvent', 'mouseMoveEvent', 'mouseReleaseEvent', 'mouseMoveEvent']
+
+    def test_a_drag_continues_when_annotation_mode_is_turned_on(self, view, handler, base):
+        view.mousePressEvent(mouse(QtCore.QEvent.MouseButtonPress, 1, 1))
+        view._annotation_mode_enabled = True
+        view.mouseMoveEvent(mouse(QtCore.QEvent.MouseMove, 2, 2))
+        view.mouseReleaseEvent(mouse(QtCore.QEvent.MouseButtonRelease, 3, 3))
+        assert [e.kind for e in handler.events] == ['press', 'move', 'release'] and base == []
+
+    @pytest.fixture
+    def menus(self, view, monkeypatch):
+        """The context menu events that get past the claimed press check."""
+        passed = []
+        monkeypatch.setattr(view, 'computePickFrustum', lambda x, y: (False, None))
+        monkeypatch.setattr(uv.StageView, 'contextMenuEvent', lambda self, e: passed.append(e.reason()))
+        return passed
+
+    @staticmethod
+    def menu_event(reason=QtGui.QContextMenuEvent.Reason.Mouse):
+        event = QtGui.QContextMenuEvent(reason, QtCore.QPoint(5, 5), QtCore.QPoint(5, 5))
+        event.ignore()
+        return event
+
+    @pytest.mark.parametrize('after', ['press', 'release'])               # Linux, Windows
+    def test_a_claimed_right_press_opens_no_menu(self, view, handler, base, menus, after):
+        view.mousePressEvent(mouse(QtCore.QEvent.MouseButtonPress, 5, 5, QtCore.Qt.RightButton))
+        if after == 'release':
+            view.mouseReleaseEvent(mouse(QtCore.QEvent.MouseButtonRelease, 5, 5, QtCore.Qt.RightButton))
+        event = self.menu_event()
+        view.contextMenuEvent(event)
+        assert menus == [] and event.isAccepted()
+        view.contextMenuEvent(self.menu_event(QtGui.QContextMenuEvent.Reason.Keyboard))
+        assert menus == [QtGui.QContextMenuEvent.Reason.Keyboard]
+
+    @pytest.mark.parametrize('annotating', [False, True])
+    def test_the_next_unclaimed_right_press_opens_the_menu(self, view, handler, base, menus, annotating):
+        self.drag(view, QtCore.Qt.RightButton)
+        handler.claim = annotating                                       # not even offered while annotating
+        view._annotation_mode_enabled = annotating
+        view.mousePressEvent(mouse(QtCore.QEvent.MouseButtonPress, 5, 5, QtCore.Qt.RightButton))
+        view.contextMenuEvent(self.menu_event())
+        assert menus == [QtGui.QContextMenuEvent.Reason.Mouse]
+
+    @pytest.mark.parametrize('button, name', [
+        (QtCore.Qt.RightButton, 'right'), (QtCore.Qt.MiddleButton, 'middle'), (QtCore.Qt.BackButton, 'other')])
+    def test_other_buttons_have_names(self, view, handler, base, button, name):
+        self.drag(view, button)
+        assert [e.button for e in handler.events] == [name] * 3
+
+    def test_hover_has_no_button_and_modifiers_are_named(self, view, handler, base):
+        self.hover(view, QtCore.Qt.ShiftModifier | QtCore.Qt.ControlModifier)
+        assert handler.events[0].button == 'none'
+        assert handler.events[0].modifiers == {'shift', 'ctrl'}
+        assert base == ['mouseMoveEvent']
 
 
 class TestStageViewAnnotations:
@@ -350,6 +546,88 @@ class TestStageViewAnnotations:
         view._axis_enabled = True
         view.DrawAxis(Gf.Matrix4d(1))
         assert len(called) == 1
+
+    def test_draw_axis_calls_renderers_even_when_the_axis_is_off(self, view, monkeypatch):
+        monkeypatch.setattr(uv, '_get_gl', FakeGL)
+        monkeypatch.setattr(view, 'defaultFramebufferObject', lambda: 5)
+        seen = []
+        view.hooks.add_renderer(seen.append)
+        assert view._axis_enabled is False
+        view.DrawAxis(Gf.Matrix4d(1))
+        frustum = view.resolveCamera()[0].frustum
+        assert len(seen) == 1
+        assert seen[0].view == frustum.ComputeViewMatrix()
+        assert seen[0].projection == frustum.ComputeProjectionMatrix()
+        assert seen[0].viewport == (10, 20, 300, 200) and seen[0].framebuffer == 5
+
+    def test_renderers_draw_after_the_axis(self, view, monkeypatch):
+        monkeypatch.setattr(uv, '_get_gl', FakeGL)
+        order = []
+        view._StageView__draw_axis = lambda matrix: order.append('axis')
+        view._axis_enabled = True
+        view.hooks.add_renderer(lambda scene_view: order.append('plugin'))
+        view.DrawAxis(Gf.Matrix4d(1))
+        assert order == ['axis', 'plugin']
+
+    def test_draw_axis_does_no_opengl_work_without_a_renderer(self, view, monkeypatch):
+        touched = []
+        monkeypatch.setattr(uv, '_get_gl', lambda: touched.append('gl'))
+        monkeypatch.setattr(view, 'resolveCamera', lambda: touched.append('camera'))
+        view.DrawAxis(Gf.Matrix4d(1))
+        view.hooks.add_renderer(print)
+        view.hooks.remove_renderer(print)
+        view.DrawAxis(Gf.Matrix4d(1))
+        assert touched == []
+
+    @pytest.mark.parametrize('fails', [False, True])
+    def test_draw_axis_restores_the_opengl_state(self, view, monkeypatch, fails):
+        gl = FakeGL()
+        before = gl.snapshot()
+        monkeypatch.setattr(uv, '_get_gl', lambda: gl)
+        failures = []
+        view.hooks.rendererFailed.connect(failures.append)
+
+        def renderer(scene_view):
+            gl.wreck()
+            if fails:
+                raise ValueError('boom')
+
+        view.hooks.add_renderer(renderer)
+        view.DrawAxis(Gf.Matrix4d(1))
+        assert gl.snapshot() == before
+        assert len(failures) == fails
+
+    def test_a_renderer_does_not_inherit_the_state_of_one_that_failed(self, view, monkeypatch):
+        gl = FakeGL()
+        before = gl.snapshot()
+        monkeypatch.setattr(uv, '_get_gl', lambda: gl)
+        failures, seen = [], []
+        view.hooks.rendererFailed.connect(failures.append)
+
+        def broken(scene_view):
+            gl.wreck()
+            raise ValueError('boom')
+
+        view.hooks.add_renderer(broken)
+        view.hooks.add_renderer(lambda scene_view: seen.append((gl.snapshot(), list(gl.errors), scene_view.viewport)))
+        view.DrawAxis(Gf.Matrix4d(1))
+        assert seen == [(before, [], (10, 20, 300, 200))]
+        assert failures == ["Viewer plugin renderer removed: ValueError('boom')"]
+
+    def test_the_opengl_state_is_restored_after_an_exception(self):
+        gl = FakeGL()
+        before = gl.snapshot()
+        with pytest.raises(KeyboardInterrupt), uv._preserved_gl_state(gl):
+            gl.wreck()
+            raise KeyboardInterrupt
+        assert gl.snapshot() == before
+
+    def test_state_saving_uses_pyopengl(self):
+        assert uv._get_gl().__name__ == 'OpenGL.GL'
+
+    def test_clearing_opengl_errors_gives_up_when_there_is_no_context(self):
+        gl = types.SimpleNamespace(GL_NO_ERROR=0, glGetError=lambda: 1282)    # what a missing context answers
+        uv._clear_gl_errors(gl)
 
     def test_overlay_accessors(self, view, widget):
         assert view.reticle_overlay is widget.reticle_overlay and view.slate_overlay is widget.slate_overlay
