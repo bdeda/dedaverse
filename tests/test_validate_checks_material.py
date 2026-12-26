@@ -70,6 +70,28 @@ class TestBinding:
         [issue] = _issues(stage, 'material.unbound')
         assert issue.data == {'instances': 3, 'unbound': 2} and issue.prim.startswith('/__Prototype')
 
+    def test_uncovered_holes_of_subdivision_mesh_ok(self):
+        stage, mesh, _ = _subset_bound_cube([0, 1, 2, 3, 4])
+        mesh.GetSubdivisionSchemeAttr().Set(UsdGeom.Tokens.catmullClark)
+        mesh.GetHoleIndicesAttr().Set([5])
+        assert _issues(stage, 'material.unbound') == []
+        mesh.GetHoleIndicesAttr().Set([4])  # face 5 is rendered and unbound
+        assert [i.prim for i in _issues(stage, 'material.unbound')] == ['/Asset/Geo/Cube']
+
+    def test_uncovered_holes_of_polygonal_mesh_warned(self):
+        stage, mesh, _ = _subset_bound_cube([0, 1, 2, 3, 4])
+        mesh.GetSubdivisionSchemeAttr().Set(UsdGeom.Tokens.none)
+        mesh.GetHoleIndicesAttr().Set([5])  # renderers need not honour holes on polygonal meshes
+        assert [i.prim for i in _issues(stage, 'material.unbound')] == ['/Asset/Geo/Cube']
+
+    def test_time_sampled_counts_and_subset_covering_every_face_ok(self):
+        stage, mesh, subset = _subset_bound_cube([0, 1, 2, 3, 4, 5])
+        for attr in (mesh.GetFaceVertexCountsAttr(), subset.GetIndicesAttr()):
+            value = attr.Get()
+            attr.Clear()
+            attr.Set(value, 1.0)
+        assert _issues(stage, 'material.unbound') == []
+
     def test_bound_subsets_must_cover_every_face(self):
         stage = clean_mesh_stage()
         cube = stage.GetPrimAtPath('/Asset/Geo/Cube')
@@ -104,3 +126,14 @@ class TestTextures:
     def test_udim_texture_skipped(self, tmp_path):
         stage = textured_stage(tmp_path / 'a.usda', 'tex.<UDIM>.png', write_texture=False)
         assert _issues(stage, 'material.textures') == []
+
+
+def _subset_bound_cube(faces):
+    """The clean cube with its only binding on one subset of ``faces``: (stage, mesh, subset)."""
+    stage = clean_mesh_stage()
+    prim = stage.GetPrimAtPath('/Asset/Geo/Cube')
+    api = UsdShade.MaterialBindingAPI(prim)
+    api.UnbindAllBindings()
+    subset = api.CreateMaterialBindSubset('a', faces)
+    UsdShade.MaterialBindingAPI.Apply(subset.GetPrim()).Bind(UsdShade.Material(stage.GetPrimAtPath('/Asset/Mtl/M')))
+    return stage, UsdGeom.Mesh(prim), subset

@@ -86,15 +86,24 @@ class UnboundCheck(Check):
 
 
 def _bound(prim) -> bool:
-    """True when the prim resolves a material, or bound material-bind subsets cover every face of the mesh."""
+    """True when the prim resolves a material, or bound material-bind subsets cover every rendered face.
+
+    Holes count as not rendered on subdivision meshes only: renderers need not honour them on polygonal ones.
+    """
     api = UsdShade.MaterialBindingAPI(prim)
     if api.ComputeBoundMaterial()[0]:
         return True
-    counts = UsdGeom.Mesh(prim).GetFaceVertexCountsAttr().Get() if prim.IsA(UsdGeom.Mesh) else None
+    mesh = UsdGeom.Mesh(prim)
+    # First sample, else the default. Subset and hole indices have a schema fallback of [], which read_attr
+    # would return for an attribute that only has time samples.
+    time = Usd.TimeCode.EarliestTime()
+    counts = mesh.GetFaceVertexCountsAttr().Get(time) if mesh else None
     if not counts:
         return False
     covered = set()
+    if mesh.GetSubdivisionSchemeAttr().Get() != UsdGeom.Tokens.none:
+        covered.update(mesh.GetHoleIndicesAttr().Get(time) or [])
     for subset in api.GetMaterialBindSubsets():
         if UsdShade.MaterialBindingAPI(subset.GetPrim()).ComputeBoundMaterial()[0]:
-            covered.update(subset.GetIndicesAttr().Get() or [])
+            covered.update(subset.GetIndicesAttr().Get(time) or [])
     return covered.issuperset(range(len(counts)))

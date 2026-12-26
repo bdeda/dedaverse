@@ -19,7 +19,8 @@
 
 All edits write at the default time code. They refuse (:class:`EditRefusedError`) to touch a mesh whose
 affected attributes are animated, so a repair can never hide animation behind a default value, and refuse
-point edits on meshes with blend shapes or subdivision corners/creases, which are indexed by point.
+point edits on meshes with blend shapes, subdivision corners/creases or point/edge subsets, which are
+indexed by point.
 """
 from __future__ import annotations
 
@@ -82,8 +83,8 @@ def remove_unused_points(mesh: UsdGeom.Mesh) -> int:
         The number of points removed.
 
     Raises:
-        EditRefusedError: If the mesh has blend shapes, or (``TimeSampledError``) an affected attribute is
-            time-sampled; nothing is written.
+        EditRefusedError: If the mesh has blend shapes, subdivision corners/creases or point/edge subsets, or
+            (``TimeSampledError``) an affected attribute is time-sampled; nothing is written.
     """
     md = MeshData.from_mesh(mesh)
     used = np.zeros(md.num_points, bool)
@@ -118,7 +119,7 @@ def weld_points(mesh: UsdGeom.Mesh, representative: np.ndarray) -> int:
         The number of points removed.
 
     Raises:
-        EditRefusedError: If the mesh has blend shapes or subdivision corners/creases, or
+        EditRefusedError: If the mesh has blend shapes, subdivision corners/creases or point/edge subsets, or
             (``TimeSampledError``) an affected attribute, including the values of an indexed per-point
             primvar, is time-sampled; nothing is written.
     """
@@ -175,11 +176,11 @@ def _apply_face_deletion(mesh: UsdGeom.Mesh, md: MeshData, faces: np.ndarray, ta
 
 
 def _refuse_point_edit(mesh: UsdGeom.Mesh) -> tuple[list[PrimvarData], list[Usd.Attribute]]:
-    """Refuse point edits on blend-shape, creased or animated meshes; return the per-point primvars and attributes.
+    """Refuse point edits that would break point-indexed or animated data; return the per-point primvars and attributes.
 
     Raises:
-        EditRefusedError: If the mesh has blend shapes or subdivision corners/creases, or an affected
-            attribute is time-sampled.
+        EditRefusedError: If the mesh has blend shapes, subdivision corners/creases or point/edge subsets, or
+            an affected attribute is time-sampled.
     """
     binding = UsdSkel.BindingAPI(mesh.GetPrim())
     if binding.GetBlendShapeTargetsRel().GetTargets() or binding.GetBlendShapesAttr().HasAuthoredValue():
@@ -189,6 +190,12 @@ def _refuse_point_edit(mesh: UsdGeom.Mesh) -> tuple[list[PrimvarData], list[Usd.
            for attr in (mesh.GetCornerIndicesAttr(), mesh.GetCreaseIndicesAttr())):
         raise EditRefusedError(f'{mesh.GetPath()}: has subdivision corners or creases (indexed by point); not '
                                'editing points')
+    for subset in UsdGeom.Subset.GetAllGeomSubsets(mesh):
+        element_type, indices = subset.GetElementTypeAttr().Get(), subset.GetIndicesAttr()
+        if element_type in (UsdGeom.Tokens.point, UsdGeom.Tokens.edge) and (is_time_sampled(indices)
+                                                                            or len(indices.Get() or [])):
+            raise EditRefusedError(f'{mesh.GetPath()}: has {element_type} subset {subset.GetPrim().GetName()} '
+                                   '(indexed by point); not editing points')
     per_point = [p for p in mesh_primvars(mesh)
                  if p.interpolation in (UsdGeom.Tokens.vertex, UsdGeom.Tokens.varying)]
     extra = [a for a in (mesh.GetVelocitiesAttr(), mesh.GetAccelerationsAttr()) if a.HasAuthoredValue()]
